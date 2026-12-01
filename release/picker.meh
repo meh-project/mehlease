@@ -1,0 +1,320 @@
+@mod release
+@inc os
+@inc strings
+@inc tui
+
+// TagPickerModel implements tui.Model for interactive git tag selection.
+class TagPickerModel
+{
+	repo:string
+	tags:[]TagInfo
+	filtered:[]TagInfo
+	query:string
+	filtering:bool
+	cursor:int64
+	scroll:int64
+	chosen:string
+	cancelled:bool
+	version:int64
+
+	fn init(repo:string, tags:[]TagInfo)
+	{
+		self.repo = repo
+		self.tags = tags
+		self.filtered = new([]TagInfo)
+		self.query = ""
+		self.filtering = false
+		self.cursor = 0
+		self.scroll = 0
+		self.chosen = ""
+		self.cancelled = false
+		self.version = 1
+		self.applyFilter()
+	}
+
+	fn applyFilter()
+	{
+		self.filtered = new([]TagInfo)
+		q = strings.ToLower(strings.Trim(self.query))
+		for t = self.tags
+		{
+			if q == "" or strings.Contains(strings.ToLower(t.name), q) or strings.Contains(strings.ToLower(t.shortHash), q) or strings.Contains(strings.ToLower(t.status), q)
+			{
+				append(self.filtered, t)
+			}
+		}
+		if self.cursor >= len(self.filtered)
+		{
+			self.cursor = len(self.filtered) - 1
+		}
+		if self.cursor < 0 { self.cursor = 0 }
+		self.scroll = 0
+		self.version += 1
+	}
+
+	fn RenderVersion() int64 { ret self.version }
+
+	fn Update(msg:tui.UIMessage) bool
+	{
+		kind = msg.MessageKind()
+		if kind == tui.MessageQuit
+		{
+			self.cancelled = true
+			ret true
+		}
+		if kind == tui.MessageResize
+		{
+			self.version += 1
+			ret false
+		}
+		if kind != tui.MessageKey { ret false }
+
+		code = msg.InputCode()
+		text = msg.InputText()
+
+		if code == tui.KeyCtrlC
+		{
+			self.cancelled = true
+			ret true
+		}
+		if code == tui.KeyEnter
+		{
+			if len(self.filtered) > 0 and self.cursor >= 0 and self.cursor < len(self.filtered)
+			{
+				self.chosen = self.filtered[self.cursor].name
+				self.cancelled = false
+				ret true
+			}
+			ret false
+		}
+		if code == tui.KeyUp
+		{
+			if self.cursor > 0 { self.cursor -= 1 }
+			self.version += 1
+			ret false
+		}
+		if code == tui.KeyDown
+		{
+			if self.cursor + 1 < len(self.filtered) { self.cursor += 1 }
+			self.version += 1
+			ret false
+		}
+		if code == tui.KeyPageUp
+		{
+			self.cursor -= 10
+			if self.cursor < 0 { self.cursor = 0 }
+			self.version += 1
+			ret false
+		}
+		if code == tui.KeyPageDown
+		{
+			self.cursor += 10
+			if self.cursor >= len(self.filtered) { self.cursor = len(self.filtered) - 1 }
+			if self.cursor < 0 { self.cursor = 0 }
+			self.version += 1
+			ret false
+		}
+		if code == tui.KeyHome
+		{
+			self.cursor = 0
+			self.version += 1
+			ret false
+		}
+		if code == tui.KeyEnd
+		{
+			if len(self.filtered) > 0 { self.cursor = len(self.filtered) - 1 }
+			self.version += 1
+			ret false
+		}
+
+		if self.filtering
+		{
+			if code == tui.KeyEscape
+			{
+				if self.query != ""
+				{
+					self.query = ""
+					self.applyFilter()
+				}
+				self.filtering = false
+				self.version += 1
+				ret false
+			}
+			if code == tui.KeyBackspace
+			{
+				if len(self.query) > 0
+				{
+					self.query = strings.Substring(self.query, 0, len(self.query) - 1)
+					self.applyFilter()
+				}
+				ret false
+			}
+			if text != "" and !msg.Ctrl and !msg.Alt
+			{
+				self.query = self.query + text
+				self.applyFilter()
+			}
+			ret false
+		}
+
+		// Navigation mode
+		if code == tui.KeyEscape or text == "q"
+		{
+			self.cancelled = true
+			ret true
+		}
+		if text == "j"
+		{
+			if self.cursor + 1 < len(self.filtered) { self.cursor += 1 }
+			self.version += 1
+			ret false
+		}
+		if text == "k"
+		{
+			if self.cursor > 0 { self.cursor -= 1 }
+			self.version += 1
+			ret false
+		}
+		if text == "/"
+		{
+			self.filtering = true
+			self.version += 1
+			ret false
+		}
+		if code == tui.KeyBackspace and len(self.query) > 0
+		{
+			self.query = strings.Substring(self.query, 0, len(self.query) - 1)
+			self.applyFilter()
+			ret false
+		}
+		if text != "" and !msg.Ctrl and !msg.Alt and text != "g" and text != "G"
+		{
+			self.filtering = true
+			self.query = self.query + text
+			self.applyFilter()
+			ret false
+		}
+		if text == "g"
+		{
+			self.cursor = 0
+			self.version += 1
+			ret false
+		}
+		if text == "G"
+		{
+			if len(self.filtered) > 0 { self.cursor = len(self.filtered) - 1 }
+			self.version += 1
+			ret false
+		}
+		ret false
+	}
+
+	fn View(screen:tui.Screen)
+	{
+		cols = screen.Columns
+		rows = screen.Rows
+		baseStyle = tui.DefaultStyle()
+		headerStyle = tui.DefaultStyle()
+		headerStyle.Bold = true
+		dimStyle = tui.DefaultStyle()
+		dimStyle.Dim = true
+		selStyle = tui.DefaultStyle()
+		selStyle.Inverse = true
+		selStyle.Bold = true
+
+		screen.Fill(0, 0, cols, rows, baseStyle)
+
+		title = "mehlease — Select release tag"
+		if self.repo != "" { title = title + " (" + self.repo + ")" }
+		_ = screen.Text(1, 0, title, headerStyle)
+
+		filterLabel = "Filter: " + self.query
+		if self.filtering { filterLabel = filterLabel + "_" }
+		else if self.query == "" { filterLabel = "Filter: (press / or type to filter)" }
+		_ = screen.Text(1, 1, filterLabel, dimStyle)
+
+		listTop:int64 = 3
+		listHeight = rows - 5
+		if listHeight < 1 { listHeight = 1 }
+
+		if self.cursor < self.scroll { self.scroll = self.cursor }
+		if self.cursor >= self.scroll + listHeight { self.scroll = self.cursor - listHeight + 1 }
+		if self.scroll < 0 { self.scroll = 0 }
+
+		if len(self.filtered) == 0
+		{
+			_ = screen.Text(2, listTop, "(no matching tags)", dimStyle)
+		}
+		else
+		{
+			for row = 0; row < listHeight; row += 1
+			{
+				idx = self.scroll + row
+				if idx >= len(self.filtered) { break }
+				t = self.filtered[idx]
+				y = listTop + row
+				prefix = "  "
+				st = baseStyle
+				if idx == self.cursor
+				{
+					prefix = "> "
+					st = selStyle
+					screen.Fill(1, y, cols - 2, 1, selStyle)
+				}
+				hashCol = t.shortHash
+				if hashCol == "" { hashCol = "-------" }
+				line = prefix + padRight(t.name, 22) + "  " + padRight(hashCol, 10) + "  " + t.status
+				_ = screen.Text(1, y, line, st)
+			}
+		}
+
+		footerY = rows - 1
+		if footerY > listTop
+		{
+			help = "↑/↓ or j/k: move   Enter: select   /: filter   Esc/q: cancel"
+			_ = screen.Text(1, footerY, help, dimStyle)
+		}
+		screen.PlaceCursor(1, 1)
+	}
+}
+
+fn padRight(s:string, width:int64) string
+{
+	if len(s) >= width { ret s }
+	out = s
+	for len(out) < width { out = out + " " }
+	ret out
+}
+
+// PickTag launches the interactive TUI tag picker, or falls back cleanly when
+// stdin/stdout is not a TTY.
+fn PickTag(repo:string, tags:[]TagInfo) string, bool, error
+{
+	if len(tags) == 0
+	{
+		ret "", false, error("no git tags found in repository")
+	}
+	if !os.Isatty(os.StdinFd()) or !os.Isatty(os.StdoutFd())
+	{
+		eprintln("mehlease: --tui requires an interactive TTY. Available tags:")
+		limit = len(tags)
+		if limit > 15 { limit = 15 }
+		for i = 0; i < limit; i += 1
+		{
+			t = tags[i]
+			eprintln("  {}  {}  {}", t.name, t.shortHash, t.status)
+		}
+		ret "", false, error("non-interactive terminal: pass a tag argument instead")
+	}
+
+	model = new TagPickerModel(repo, tags)
+	pulses = new(chan[int64], 4)
+	program = tui.NewProgram(model, os.StdinFd(), os.StdoutFd(), pulses)
+	e = program.Run()
+	if e != nil { ret "", false, e }
+	if model.cancelled or model.chosen == ""
+	{
+		ret "", false, nil
+	}
+	ret model.chosen, true, nil
+}

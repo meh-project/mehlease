@@ -1,0 +1,341 @@
+@mod release
+@inc gitmeh
+@inc os
+@inc process
+@inc strings
+
+// Semver represents a parsed semantic version tag.
+class Semver
+{
+	major:int64
+	minor:int64
+	patch:int64
+	prerelease:string
+	valid:bool
+
+	fn init()
+	{
+		self.major = 0
+		self.minor = 0
+		self.patch = 0
+		self.prerelease = ""
+		self.valid = false
+	}
+}
+
+// TagInfo describes a git tag and its optional release status.
+class TagInfo
+{
+	name:string
+	shortHash:string
+	status:string
+	ver:Semver
+
+	fn init(name:string, shortHash:string)
+	{
+		self.name = name
+		self.shortHash = shortHash
+		self.status = "-"
+		self.ver = ParseSemver(name)
+	}
+}
+
+// RunCmd executes a command in cwd and returns its stdout or an error containing stderr.
+fn RunCmd(cwd:string, argvList:[]string) string, error
+{
+	rOut, wOut, pe1 = os.Pipe()
+	if pe1 != nil { ret "", pe1 }
+	rErr, wErr, pe2 = os.Pipe()
+	if pe2 != nil
+	{
+		_ = os.Close(rOut)
+		_ = os.Close(wOut)
+		ret "", pe2
+	}
+
+	cmd = process.New(argvList)
+	if cwd != "" and cwd != "."
+	{
+		ce = cmd.setCwd(cwd)
+		if ce != nil
+		{
+			_ = os.Close(rOut); _ = os.Close(wOut)
+			_ = os.Close(rErr); _ = os.Close(wErr)
+			ret "", ce
+		}
+	}
+	_ = cmd.setStdout(wOut)
+	_ = cmd.setStderr(wErr)
+
+	proc, se = cmd.start()
+	_ = os.Close(wOut)
+	_ = os.Close(wErr)
+	if se != nil
+	{
+		_ = os.Close(rOut)
+		_ = os.Close(rErr)
+		ret "", se
+	}
+
+	outStr = readAllFd(rOut)
+	errStr = readAllFd(rErr)
+	_ = os.Close(rOut)
+	_ = os.Close(rErr)
+
+	status, je = proc.join()
+	if je != nil { ret "", je }
+	if !status.exited() or status.exitCode != 0
+	{
+		msg = strings.Trim(errStr)
+		if msg == "" { msg = strings.Trim(outStr) }
+		if msg == "" { msg = "command failed with exit code " + IntStr(status.exitCode) }
+		ret "", error(msg)
+	}
+	ret outStr, nil
+}
+
+// IntStr formats a signed 64-bit integer in base 10.
+fn IntStr(n:int64) string
+{
+	if n == 0 { ret "0" }
+	neg = n < 0
+	v = n
+	if neg { v = -v }
+	rev = new([]byte)
+	for v > 0
+	{
+		append(rev, byte(48 + (v % 10)))
+		v = v / 10
+	}
+	if neg { append(rev, byte(45)) }
+	out = bytes(len(rev))
+	for i = 0; i < len(rev); i += 1
+	{
+		out[i] = rev[len(rev) - 1 - i]
+	}
+	ret str(out, 0, len(out))
+}
+
+fn readAllFd(fd:int64) string
+{
+	out = new([]byte)
+	buf = bytes(4096)
+	for
+	{
+		n, e = os.Read(fd, buf)
+		if n > 0
+		{
+			for i = 0; i < n; i += 1
+			{
+				append(out, buf[i])
+			}
+		}
+		if e != nil or n <= 0 { break }
+	}
+	if len(out) == 0 { ret "" }
+	ret str(out, 0, len(out))
+}
+
+// ParseRemoteRepo extracts owner/repo from HTTPS or SSH GitHub remote URLs.
+fn ParseRemoteRepo(rawUrl:string) string, error
+{
+	u = strings.Trim(rawUrl)
+	if u == "" { ret "", error("empty remote URL") }
+	u = strings.TrimSuffix(u, "/")
+	u = strings.TrimSuffix(u, ".git")
+
+	rest = ""
+	if strings.HasPrefix(u, "https://")
+	{
+		rest = strings.TrimPrefix(u, "https://")
+	}
+	else if strings.HasPrefix(u, "http://")
+	{
+		rest = strings.TrimPrefix(u, "http://")
+	}
+	else if strings.HasPrefix(u, "ssh://")
+	{
+		rest = strings.TrimPrefix(u, "ssh://")
+	}
+	else if strings.Contains(u, ":") and strings.Contains(u, "@")
+	{
+		// SCP-like syntax: git@github.com:owner/repo
+		_, after, ok = strings.Cut(u, ":")
+		if !ok { ret "", error("cannot parse remote URL: " + rawUrl) }
+		parts = strings.Split(after, "/")
+		if len(parts) < 2 { ret "", error("cannot parse owner/repo from remote URL: " + rawUrl) }
+		owner = parts[len(parts) - 2]
+		repo = parts[len(parts) - 1]
+		if owner == "" or repo == "" { ret "", error("invalid owner/repo in remote URL: " + rawUrl) }
+		ret owner + "/" + repo, nil
+	}
+	else
+	{
+		ret "", error("unsupported remote URL format: " + rawUrl)
+	}
+
+	// Strip host/user@host from URL path
+	_, pathPart, ok = strings.Cut(rest, "/")
+	if !ok { ret "", error("cannot parse owner/repo from remote URL: " + rawUrl) }
+	parts = strings.Split(pathPart, "/")
+	if len(parts) < 2 { ret "", error("cannot parse owner/repo from remote URL: " + rawUrl) }
+	owner = parts[len(parts) - 2]
+	repo = parts[len(parts) - 1]
+	if owner == "" or repo == "" { ret "", error("invalid owner/repo in remote URL: " + rawUrl) }
+	ret owner + "/" + repo, nil
+}
+
+// ResolveRepo infers owner/repo from the origin remote in repoPath using gitmeh.
+fn ResolveRepo(repoPath:string) string, error
+{
+	repo, e = gitmeh.Open(repoPath)
+	if e != nil { ret "", error("open git repository: " + e.str()) }
+	url, ue = repo.RemoteURL("origin")
+	if ue != nil { ret "", error("remote origin: " + ue.str()) }
+	ret ParseRemoteRepo(url)
+}
+
+// ParseSemver parses v?MAJOR.MINOR.PATCH[-prerelease][+build].
+fn ParseSemver(tag:string) Semver
+{
+	sv = new Semver
+	s = strings.Trim(tag)
+	if strings.HasPrefix(s, "v") or strings.HasPrefix(s, "V")
+	{
+		s = strings.Substring(s, 1, len(s) - 1)
+	}
+	// Strip build metadata
+	plusIdx = strings.IndexOf(s, "+")
+	if plusIdx >= 0
+	{
+		s = strings.Substring(s, 0, plusIdx)
+	}
+	pre = ""
+	dashIdx = strings.IndexOf(s, "-")
+	if dashIdx >= 0
+	{
+		pre = strings.Substring(s, dashIdx + 1, len(s) - dashIdx - 1)
+		s = strings.Substring(s, 0, dashIdx)
+	}
+	parts = strings.Split(s, ".")
+	if len(parts) != 3 { ret sv }
+	maj, ok1 = parseUint(parts[0])
+	min, ok2 = parseUint(parts[1])
+	pat, ok3 = parseUint(parts[2])
+	if !ok1 or !ok2 or !ok3 { ret sv }
+	sv.major = maj
+	sv.minor = min
+	sv.patch = pat
+	sv.prerelease = pre
+	sv.valid = true
+	ret sv
+}
+
+fn parseUint(s:string) int64, bool
+{
+	if s == "" { ret 0, false }
+	b = strbytes(s)
+	val:int64 = 0
+	for i = 0; i < len(b); i += 1
+	{
+		ch = int64(b[i])
+		if ch < 48 or ch > 57 { ret 0, false }
+		val = val * 10 + (ch - 48)
+	}
+	ret val, true
+}
+
+// CompareSemver returns >0 if a > b, <0 if a < b, 0 if equal.
+fn CompareSemver(a:Semver, b:Semver) int64
+{
+	if a.major != b.major { ret a.major - b.major }
+	if a.minor != b.minor { ret a.minor - b.minor }
+	if a.patch != b.patch { ret a.patch - b.patch }
+	if a.prerelease == "" and b.prerelease == "" { ret 0 }
+	if a.prerelease == "" { ret 1 }
+	if b.prerelease == "" { ret -1 }
+	aParts = strings.Split(a.prerelease, ".")
+	bParts = strings.Split(b.prerelease, ".")
+	limit = len(aParts)
+	if len(bParts) < limit { limit = len(bParts) }
+	for i = 0; i < limit; i += 1
+	{
+		ap = aParts[i]
+		bp = bParts[i]
+		if ap == bp { continue }
+		an, aNum = parseUint(ap)
+		bn, bNum = parseUint(bp)
+		if aNum and bNum { ret an - bn }
+		if aNum { ret -1 }
+		if bNum { ret 1 }
+		if ap < bp { ret -1 }
+		ret 1
+	}
+	ret len(aParts) - len(bParts)
+}
+
+// IsPrereleaseTag reports whether tag contains a known prerelease suffix.
+fn IsPrereleaseTag(tag:string) bool
+{
+	lower = strings.ToLower(tag)
+	markers = new([]string)
+	append(markers, "-rc"); append(markers, "-alpha"); append(markers, "-beta")
+	append(markers, "-dev"); append(markers, "-test"); append(markers, "-experimental")
+	append(markers, "-pre"); append(markers, "-canary"); append(markers, "-snapshot")
+	for m = markers
+	{
+		if strings.Contains(lower, m) { ret true }
+	}
+	ret false
+}
+
+// ListTags returns tags in repoPath sorted newest semver first using gitmeh.
+fn ListTags(repoPath:string) []TagInfo, error
+{
+	repo, e = gitmeh.Open(repoPath)
+	if e != nil { ret new([]TagInfo), error("open git repository: " + e.str()) }
+	entries, te = repo.Tags()
+	if te != nil { ret new([]TagInfo), error("list tags: " + te.str()) }
+
+	tags = new([]TagInfo)
+	for entry = entries
+	{
+		append(tags, new TagInfo(entry.name, entry.shortID))
+	}
+
+	// Insertion sort descending: valid semver first (by CompareSemver), then non-semver.
+	for i = 1; i < len(tags); i += 1
+	{
+		cur = tags[i]
+		j = i - 1
+		for j >= 0 and tagBefore(cur, tags[j])
+		{
+			tags[j + 1] = tags[j]
+			j -= 1
+		}
+		tags[j + 1] = cur
+	}
+	ret tags, nil
+}
+
+fn tagBefore(a:TagInfo, b:TagInfo) bool
+{
+	if a.ver.valid and b.ver.valid
+	{
+		cmp = CompareSemver(a.ver, b.ver)
+		if cmp != 0 { ret cmp > 0 }
+		ret a.name > b.name
+	}
+	if a.ver.valid { ret true }
+	if b.ver.valid { ret false }
+	ret false
+}
+
+// LatestTag returns the newest semver tag in repoPath.
+fn LatestTag(repoPath:string) string, error
+{
+	tags, e = ListTags(repoPath)
+	if e != nil { ret "", e }
+	if len(tags) == 0 { ret "", error("no tags found in repository") }
+	ret tags[0].name, nil
+}

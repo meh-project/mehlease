@@ -1,0 +1,115 @@
+@mod release
+@inc os
+@inc strings
+@inc test
+
+fn testSemverAndPrerelease(t:test.Tester)
+{
+	a = ParseSemver("v0.82.0")
+	b = ParseSemver("v0.82.0-rc1")
+	c = ParseSemver("v0.81.9")
+	d = ParseSemver("0.82.1")
+
+	t.expect(a.valid and a.major == 0 and a.minor == 82 and a.patch == 0, "parse v0.82.0")
+	t.expect(b.valid and b.prerelease == "rc1", "parse v0.82.0-rc1")
+	t.expect(CompareSemver(a, b) > 0, "stable > prerelease")
+	t.expect(CompareSemver(a, c) > 0, "0.82.0 > 0.81.9")
+	t.expect(CompareSemver(d, a) > 0, "0.82.1 > 0.82.0")
+
+	t.expect(!IsPrereleaseTag("v0.82.0"), "stable is not prerelease")
+	t.expect(IsPrereleaseTag("v0.82.0-rc1"), "-rc is prerelease")
+	t.expect(IsPrereleaseTag("v0.82.0-alpha.1"), "-alpha is prerelease")
+	t.expect(IsPrereleaseTag("v0.82.0-beta2"), "-beta is prerelease")
+	t.expect(IsPrereleaseTag("v0.82.0-dev"), "-dev is prerelease")
+	t.expect(IsPrereleaseTag("v0.82.0-test"), "-test is prerelease")
+	t.expect(IsPrereleaseTag("v0.82.0-experimental"), "-experimental is prerelease")
+}
+
+fn testRemoteRepoParsing(t:test.Tester)
+{
+	r1, e1 = ParseRemoteRepo("https://github.com/orb/mehlease.git")
+	t.expect(e1 == nil and r1 == "orb/mehlease", "https .git")
+
+	r2, e2 = ParseRemoteRepo("git@github.com:orb/mehlease.git")
+	t.expect(e2 == nil and r2 == "orb/mehlease", "ssh scp .git")
+
+	r3, e3 = ParseRemoteRepo("ssh://git@github.com/orb/mehlease")
+	t.expect(e3 == nil and r3 == "orb/mehlease", "ssh url")
+
+	_, e4 = ParseRemoteRepo("not-a-url")
+	t.expect(e4 != nil, "invalid remote fails")
+}
+
+fn testDistTagMatching(t:test.Tester)
+{
+	t.expect(MatchesTag("mehlease-v0.82.0-darwin-arm64.tar.gz", "v0.82.0"), "matches v-prefixed tag")
+	t.expect(MatchesTag("mehlease-0.82.0-linux-amd64.tar.gz", "v0.82.0"), "matches normalized non-v tag")
+	t.expect(MatchesTag("v0.82.0.zip", "v0.82.0"), "matches at start of filename")
+	t.expect(!MatchesTag("mehlease-v0.82.0-rc1-darwin-arm64.tar.gz", "v0.82.0"), "rejects -rc1 for stable tag")
+	t.expect(!MatchesTag("mehlease-v0.82.00-darwin-arm64.tar.gz", "v0.82.0"), "rejects v0.82.00")
+	t.expect(!MatchesTag("mehlease-v0.82.0.0-darwin-arm64.tar.gz", "v0.82.0"), "rejects v0.82.0.0")
+	t.expect(!MatchesTag("mehlease-v0.81.9-darwin-arm64.tar.gz", "v0.82.0"), "rejects older tag")
+	t.expect(MatchesTag("mehlease-v0.82.0-rc1-darwin-arm64.tar.gz", "v0.82.0-rc1"), "matches prerelease tag when targeted")
+}
+
+fn testDistScanAndChecksums(t:test.Tester)
+{
+	tmpRoot = "/tmp/mehlease_test_dist"
+	subDir = os.PathJoin(tmpRoot, "darwin-arm64")
+	_ = os.Mkdirall(subDir, 0o755)
+	f1 = os.PathJoin(subDir, "mehlease-v0.82.0-darwin-arm64.tar.gz")
+	f2 = os.PathJoin(tmpRoot, "mehlease-0.82.0-linux-amd64.tar.gz")
+	fOld = os.PathJoin(tmpRoot, "mehlease-v0.81.0-linux-amd64.tar.gz")
+	fTmp = os.PathJoin(tmpRoot, "mehlease-v0.82.0.tmp")
+
+	_ = os.Writefile(f1, "hello-darwin")
+	_ = os.Writefile(f2, "hello-linux")
+	_ = os.Writefile(fOld, "old-release")
+	_ = os.Writefile(fTmp, "temp-file")
+
+	scan, se = ScanDist(tmpRoot, "v0.82.0")
+	t.expect(se == nil, "ScanDist succeeds")
+	t.expect(len(scan.matched) == 2, "2 matched files recursively")
+	t.expect(len(scan.ignored) == 2, "2 ignored files (old + tmp)")
+
+	cs, cse = GenerateChecksums(tmpRoot, "v0.82.0", scan.matched)
+	t.expect(cse == nil and cs != nil, "GenerateChecksums succeeds")
+	t.expect(cs.uploadName == "checksums.txt", "checksums uploads as checksums.txt")
+	t.expect(cs.relPath == "checksums-v0.82.0.txt", "checksums stored locally as checksums-<tag>.txt")
+
+	csBody, re = os.Readfile(cs.absPath)
+	t.expect(re == nil and strings.Contains(csBody, "mehlease-v0.82.0-darwin-arm64.tar.gz"), "checksums contains darwin artifact")
+	t.expect(strings.Contains(csBody, "mehlease-0.82.0-linux-amd64.tar.gz"), "checksums contains linux artifact")
+
+	// Clean up temp files
+	_ = os.Remove(f1)
+	_ = os.Remove(f2)
+	_ = os.Remove(fOld)
+	_ = os.Remove(fTmp)
+	_ = os.Remove(cs.absPath)
+	_ = os.RemoveDir(subDir)
+	_ = os.RemoveDir(tmpRoot)
+}
+
+fn testAssetMatches(t:test.Tester)
+{
+	local = new DistFile("/tmp/a", "a", "a.tar.gz", 128)
+	local.sha256 = "abcd1234"
+
+	rSame = new ReleaseAsset
+	rSame.name = "a.tar.gz"
+	rSame.size = 128
+	rSame.digest = "sha256:abcd1234"
+	t.expect(AssetMatches(rSame, local), "matching size and digest")
+
+	rDiffSize = new ReleaseAsset
+	rDiffSize.name = "a.tar.gz"
+	rDiffSize.size = 64
+	t.expect(!AssetMatches(rDiffSize, local), "different size fails")
+
+	rDiffHash = new ReleaseAsset
+	rDiffHash.name = "a.tar.gz"
+	rDiffHash.size = 128
+	rDiffHash.digest = "sha256:9999"
+	t.expect(!AssetMatches(rDiffHash, local), "different digest fails")
+}

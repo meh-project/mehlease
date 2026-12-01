@@ -1,0 +1,272 @@
+@mod release
+@inc http
+@inc json
+@inc os
+@inc strings
+
+// ReleaseAsset describes an asset already attached to a GitHub release.
+class ReleaseAsset
+{
+	id:int64
+	name:string
+	size:int64
+	digest:string
+
+	fn init()
+	{
+		self.id = 0
+		self.name = ""
+		self.size = 0
+		self.digest = ""
+	}
+}
+
+// Release describes a GitHub Release record.
+class Release
+{
+	id:int64
+	tagName:string
+	name:string
+	draft:bool
+	prerelease:bool
+	htmlUrl:string
+	assets:[]ReleaseAsset
+
+	fn init()
+	{
+		self.id = 0
+		self.tagName = ""
+		self.name = ""
+		self.draft = false
+		self.prerelease = false
+		self.htmlUrl = ""
+		self.assets = new([]ReleaseAsset)
+	}
+}
+
+fn githubRequest(method:string, url:string, token:string, contentType:string, body:string) http.Response, error
+{
+	req = new http.Request
+	req.method = method
+	req.url = url
+	req.headers["Accept"] = "application/vnd.github+json"
+	req.headers["User-Agent"] = "mehlease"
+	req.headers["X-GitHub-Api-Version"] = "2022-11-28"
+	if token != ""
+	{
+		req.headers["Authorization"] = "Bearer " + token
+	}
+	if contentType != ""
+	{
+		req.headers["Content-Type"] = contentType
+	}
+	if body != ""
+	{
+		req.body = body
+	}
+	resp, e = http.Do(req)
+	if e != nil { ret nil, e }
+	ret resp, nil
+}
+
+fn formatGitHubError(action:string, resp:http.Response) error
+{
+	msg = ""
+	parsed, pe = json.Parse(resp.body)
+	if pe == nil and parsed.IsObject()
+	{
+		mVal = parsed.Get("message")
+		if mVal.IsString() { msg = mVal.Str() }
+	}
+	if msg == "" { msg = strings.Trim(resp.body) }
+	if len(msg) > 240 { msg = strings.Substring(msg, 0, 240) + "..." }
+	ret error(action + ": HTTP " + IntStr(resp.status) + " " + resp.reason + " — " + msg)
+}
+
+fn parseRelease(v:json.JsonValue) Release
+{
+	rel = new Release
+	if !v.IsObject() { ret rel }
+	if v.Get("id").IsNumber() { rel.id = int64(v.Get("id").Num()) }
+	if v.Get("tag_name").IsString() { rel.tagName = v.Get("tag_name").Str() }
+	if v.Get("name").IsString() { rel.name = v.Get("name").Str() }
+	if v.Get("draft").IsBool() { rel.draft = v.Get("draft").Bool() }
+	if v.Get("prerelease").IsBool() { rel.prerelease = v.Get("prerelease").Bool() }
+	if v.Get("html_url").IsString() { rel.htmlUrl = v.Get("html_url").Str() }
+
+	assetsVal = v.Get("assets")
+	if assetsVal.IsArray()
+	{
+		for i = 0; i < assetsVal.Len(); i += 1
+		{
+			av = assetsVal.At(i)
+			if !av.IsObject() { continue }
+			a = new ReleaseAsset
+			if av.Get("id").IsNumber() { a.id = int64(av.Get("id").Num()) }
+			if av.Get("name").IsString() { a.name = av.Get("name").Str() }
+			if av.Get("size").IsNumber() { a.size = int64(av.Get("size").Num()) }
+			if av.Get("digest").IsString() { a.digest = av.Get("digest").Str() }
+			append(rel.assets, a)
+		}
+	}
+	ret rel
+}
+
+// ListReleases fetches up to 100 releases (including drafts) for owner/repo.
+fn ListReleases(repo:string, token:string) []Release, error
+{
+	url = "https://api.github.com/repos/" + repo + "/releases?per_page=100"
+	resp, e = githubRequest("GET", url, token, "", "")
+	if e != nil { ret new([]Release), e }
+	if resp.status < 200 or resp.status >= 300
+	{
+		ret new([]Release), formatGitHubError("list releases", resp)
+	}
+	arr, pe = json.Parse(resp.body)
+	if pe != nil { ret new([]Release), error("parse releases JSON: " + pe.str()) }
+	out = new([]Release)
+	if !arr.IsArray() { ret out, nil }
+	for i = 0; i < arr.Len(); i += 1
+	{
+		append(out, parseRelease(arr.At(i)))
+	}
+	ret out, nil
+}
+
+// FindReleaseByTag finds an existing release (draft or published) matching tag.
+fn FindReleaseByTag(repo:string, tag:string, token:string) Release, bool, error
+{
+	releases, e = ListReleases(repo, token)
+	if e != nil { ret nil, false, e }
+	for r = releases
+	{
+		if r.tagName == tag { ret r, true, nil }
+	}
+	ret nil, false, nil
+}
+
+// CreateRelease creates a new GitHub Release and returns it.
+fn CreateRelease(repo:string, tag:string, title:string, notes:string, draft:bool, prerelease:bool, generateNotes:bool, token:string) Release, error
+{
+	payload = json.NewObject()
+	payload.Set("tag_name", json.NewString(tag))
+	if title != "" { payload.Set("name", json.NewString(title)) }
+	else { payload.Set("name", json.NewString(tag)) }
+	if notes != "" { payload.Set("body", json.NewString(notes)) }
+	payload.Set("draft", json.NewBool(draft))
+	payload.Set("prerelease", json.NewBool(prerelease))
+	if generateNotes { payload.Set("generate_release_notes", json.NewBool(true)) }
+
+	url = "https://api.github.com/repos/" + repo + "/releases"
+	resp, e = githubRequest("POST", url, token, "application/json", json.Marshal(payload))
+	if e != nil { ret nil, e }
+	if resp.status < 200 or resp.status >= 300
+	{
+		ret nil, formatGitHubError("create release", resp)
+	}
+	parsed, pe = json.Parse(resp.body)
+	if pe != nil { ret nil, error("parse created release JSON: " + pe.str()) }
+	ret parseRelease(parsed), nil
+}
+
+// UpdateRelease updates release metadata (e.g. publishing a draft).
+fn UpdateRelease(repo:string, releaseId:int64, title:string, notes:string, draft:bool, prerelease:bool, token:string) Release, error
+{
+	payload = json.NewObject()
+	if title != "" { payload.Set("name", json.NewString(title)) }
+	if notes != "" { payload.Set("body", json.NewString(notes)) }
+	payload.Set("draft", json.NewBool(draft))
+	payload.Set("prerelease", json.NewBool(prerelease))
+
+	url = "https://api.github.com/repos/" + repo + "/releases/" + IntStr(releaseId)
+	resp, e = githubRequest("PATCH", url, token, "application/json", json.Marshal(payload))
+	if e != nil { ret nil, e }
+	if resp.status < 200 or resp.status >= 300
+	{
+		ret nil, formatGitHubError("update release", resp)
+	}
+	parsed, pe = json.Parse(resp.body)
+	if pe != nil { ret nil, error("parse updated release JSON: " + pe.str()) }
+	ret parseRelease(parsed), nil
+}
+
+// DeleteRelease deletes a GitHub Release by ID.
+fn DeleteRelease(repo:string, releaseId:int64, token:string) error
+{
+	url = "https://api.github.com/repos/" + repo + "/releases/" + IntStr(releaseId)
+	resp, e = githubRequest("DELETE", url, token, "", "")
+	if e != nil { ret e }
+	if resp.status < 200 or resp.status >= 300
+	{
+		ret formatGitHubError("delete release", resp)
+	}
+	ret nil
+}
+
+// DeleteAsset deletes an existing release asset by ID.
+fn DeleteAsset(repo:string, assetId:int64, token:string) error
+{
+	url = "https://api.github.com/repos/" + repo + "/releases/assets/" + IntStr(assetId)
+	resp, e = githubRequest("DELETE", url, token, "", "")
+	if e != nil { ret e }
+	if resp.status < 200 or resp.status >= 300
+	{
+		ret formatGitHubError("delete asset", resp)
+	}
+	ret nil
+}
+
+// UploadAsset uploads a local file as a release asset.
+fn UploadAsset(repo:string, releaseId:int64, assetName:string, filePath:string, token:string) error
+{
+	raw, re = os.ReadfileBytes(filePath)
+	if re != nil { ret error("read asset " + filePath + ": " + re.str()) }
+	url = "https://uploads.github.com/repos/" + repo + "/releases/" + IntStr(releaseId) + "/assets?name=" + urlEncodeQuery(assetName)
+	resp, e = githubRequest("POST", url, token, "application/octet-stream", str(raw, 0, len(raw)))
+	if e != nil { ret e }
+	if resp.status < 200 or resp.status >= 300
+	{
+		ret formatGitHubError("upload asset " + assetName, resp)
+	}
+	ret nil
+}
+
+// AssetMatches reports whether a remote asset matches the local file size and,
+// when provided by GitHub, its sha256 digest.
+fn AssetMatches(remote:ReleaseAsset, local:DistFile) bool
+{
+	if remote.size != local.size { ret false }
+	if remote.digest != "" and local.sha256 != ""
+	{
+		expected = "sha256:" + local.sha256
+		if strings.ToLower(remote.digest) != strings.ToLower(expected)
+		{
+			ret false
+		}
+	}
+	ret true
+}
+
+fn urlEncodeQuery(s:string) string
+{
+	hex = "0123456789ABCDEF"
+	hBytes = strbytes(hex)
+	b = strbytes(s)
+	out = new([]byte)
+	for i = 0; i < len(b); i += 1
+	{
+		c = int64(b[i])
+		unreserved = (c >= 65 and c <= 90) or (c >= 97 and c <= 122) or (c >= 48 and c <= 57) or c == 45 or c == 95 or c == 46 or c == 126
+		if unreserved
+		{
+			append(out, b[i])
+		}
+		else
+		{
+			append(out, byte(37))
+			append(out, hBytes[(c >> 4) & 15])
+			append(out, hBytes[c & 15])
+		}
+	}
+	ret str(out, 0, len(out))
+}

@@ -1,18 +1,274 @@
 @inc args
+@inc os
+@inc release
+@inc strings
 
 fn main()
 {
-	root = new args.Command("greet", "Greet someone")
-	root.addStr("n", "name", "Name to greet", "world")
-	root.setHandler(fn (opt:args.ArgParser, _:[]string) error
-	{
-		println("Hello, {}!", opt.getStr("name"))
-		ret nil
-	})
+	root = release.BuildCommand(runMehlease)
 	e = args.RunApp(root, argv)
 	if e != nil
 	{
-		eprintln("greet: " + e.str())
+		eprintln("mehlease: " + e.str())
 		exit(1)
+	}
+}
+
+fn runMehlease(opt:args.ArgParser, posArgs:[]string) error
+{
+	cfg, ce = release.ParseConfig(opt, posArgs)
+	if ce != nil { ret ce }
+
+	if cfg.repo == ""
+	{
+		repo, re = release.ResolveRepo(cfg.repoPath)
+		if re != nil { ret re }
+		cfg.repo = repo
+	}
+
+	token, te = release.ResolveGitHubToken()
+	if te != nil
+	{
+		if !cfg.dryRun { ret te }
+		eprintln("warning: {} (continuing dry-run without GitHub lookup)", te.str())
+	}
+	cfg.token = token
+
+	if cfg.tui
+	{
+		tags, lte = release.ListTags(cfg.repoPath)
+		if lte != nil { ret lte }
+		enrichTagStatuses(tags, cfg.repo, cfg.token)
+		chosen, ok, pe = release.PickTag(cfg.repo, tags)
+		if pe != nil { ret pe }
+		if !ok
+		{
+			println("Cancelled.")
+			ret nil
+		}
+		cfg.tag = chosen
+	}
+	else if cfg.tag == ""
+	{
+		latest, lte = release.LatestTag(cfg.repoPath)
+		if lte != nil { ret lte }
+		cfg.tag = latest
+	}
+
+	if !cfg.prereleaseSet
+	{
+		cfg.prerelease = release.IsPrereleaseTag(cfg.tag)
+	}
+	if cfg.title == ""
+	{
+		cfg.title = cfg.tag
+	}
+
+	distDir = release.ResolvePath(cfg.repoPath, cfg.dir)
+	scan, se = release.ScanDist(distDir, cfg.tag)
+	if se != nil { ret se }
+
+	if len(scan.matched) == 0
+	{
+		printSummary(cfg, distDir, scan, nil)
+		ret error("no matching artifacts found in " + distDir + " for tag " + cfg.tag)
+	}
+
+	checksumFile:release.DistFile = nil
+	if !cfg.noChecksums
+	{
+		cs, cse = release.GenerateChecksums(distDir, cfg.tag, scan.matched)
+		if cse != nil { ret cse }
+		checksumFile = cs
+	}
+
+	printSummary(cfg, distDir, scan, checksumFile)
+
+	if cfg.dryRun
+	{
+		println("\n[dry-run] No changes made to GitHub.")
+		ret nil
+	}
+
+	if !cfg.yes
+	{
+		if !confirmPrompt("Proceed with GitHub release? [y/N] ")
+		{
+			println("Aborted.")
+			ret nil
+		}
+	}
+
+	ret syncRelease(cfg, scan.matched, checksumFile)
+}
+
+fn enrichTagStatuses(tags:[]release.TagInfo, repo:string, token:string)
+{
+	if token == "" or repo == "" { ret }
+	releases, e = release.ListReleases(repo, token)
+	if e != nil { ret }
+	for t = tags
+	{
+		for r = releases
+		{
+			if r.tagName == t.name
+			{
+				if r.draft { t.status = "draft" }
+				else { t.status = "published" }
+				break
+			}
+		}
+	}
+}
+
+fn printSummary(cfg:release.Config, distDir:string, scan:release.DistScanResult, checksumFile:release.DistFile)
+{
+	mode = "draft"
+	if !cfg.draft { mode = "publish" }
+	if cfg.prerelease { mode = mode + ", prerelease" }
+	println("Repository: {}  Tag: {}  Mode: {}", cfg.repo, cfg.tag, mode)
+	println("Directory:  {}", distDir)
+
+	println("\nMatched artifacts ({}):", len(scan.matched))
+	for f = scan.matched
+	{
+		println("  + {} ({})", f.relPath, release.FormatBytes(f.size))
+	}
+	if checksumFile != nil
+	{
+		println("  + {} -> {} ({})", checksumFile.relPath, checksumFile.uploadName, release.FormatBytes(checksumFile.size))
+	}
+
+	if len(scan.ignored) > 0
+	{
+		println("\nIgnored files ({}):", len(scan.ignored))
+		limit = len(scan.ignored)
+		if limit > 20 { limit = 20 }
+		for i = 0; i < limit; i += 1
+		{
+			println("  - {}", scan.ignored[i])
+		}
+		if len(scan.ignored) > limit
+		{
+			println("  ... and {} more", len(scan.ignored) - limit)
+		}
+	}
+}
+
+fn confirmPrompt(prompt:string) bool
+{
+	if !os.Isatty(os.StdinFd()) { ret false }
+	ans, e = os.Input(prompt)
+	if e != nil { ret false }
+	lower = strings.ToLower(strings.Trim(ans))
+	ret lower == "y" or lower == "yes"
+}
+
+fn syncRelease(cfg:release.Config, matched:[]release.DistFile, checksumFile:release.DistFile) error
+{
+	rel, found, fe = release.FindReleaseByTag(cfg.repo, cfg.tag, cfg.token)
+	if fe != nil { ret fe }
+
+	createdDraft = false
+	if !found
+	{
+		println("Creating {} release for {}...", releaseKindLabel(cfg.draft), cfg.tag)
+		created, ce = release.CreateRelease(cfg.repo, cfg.tag, cfg.title, cfg.notes, cfg.draft, cfg.prerelease, cfg.generateNotes, cfg.token)
+		if ce != nil { ret ce }
+		rel = created
+		createdDraft = cfg.draft
+	}
+	else
+	{
+		println("Found existing release #{} ({}) for {}.", rel.id, releaseKindLabel(rel.draft), cfg.tag)
+		needsUpdate = (rel.draft != cfg.draft) or (cfg.notes != "")
+		if needsUpdate
+		{
+			updated, ue = release.UpdateRelease(cfg.repo, rel.id, cfg.title, cfg.notes, cfg.draft, cfg.prerelease, cfg.token)
+			if ue != nil { ret ue }
+			rel = updated
+		}
+	}
+
+	toUpload = new([]release.DistFile)
+	for f = matched { append(toUpload, f) }
+	if checksumFile != nil { append(toUpload, checksumFile) }
+
+	for f = toUpload
+	{
+		existing = findAssetByName(rel.assets, f.uploadName)
+		if existing != nil
+		{
+			if release.AssetMatches(existing, f)
+			{
+				println("  = {} (unchanged, skipped)", f.uploadName)
+				continue
+			}
+			println("  ~ {} (size/hash changed, replacing)", f.uploadName)
+			de = release.DeleteAsset(cfg.repo, existing.id, cfg.token)
+			if de != nil
+			{
+				handleUploadFailure(cfg, rel, createdDraft, de)
+				ret de
+			}
+		}
+
+		if f.sha256 == ""
+		{
+			h, he = release.Sha256File(f.absPath)
+			if he == nil { f.sha256 = h }
+		}
+		println("  ^ uploading {} ({})...", f.uploadName, release.FormatBytes(f.size))
+		ue = release.UploadAsset(cfg.repo, rel.id, f.uploadName, f.absPath, cfg.token)
+		if ue != nil
+		{
+			handleUploadFailure(cfg, rel, createdDraft, ue)
+			ret ue
+		}
+	}
+
+	if rel.htmlUrl != ""
+	{
+		println("\nRelease ready: {}", rel.htmlUrl)
+	}
+	else
+	{
+		println("\nRelease sync complete.")
+	}
+	ret nil
+}
+
+fn releaseKindLabel(draft:bool) string
+{
+	if draft { ret "draft" }
+	ret "published"
+}
+
+fn findAssetByName(assets:[]release.ReleaseAsset, name:string) release.ReleaseAsset
+{
+	for a = assets
+	{
+		if a.name == name { ret a }
+	}
+	ret nil
+}
+
+fn handleUploadFailure(cfg:release.Config, rel:release.Release, createdDraft:bool, err:error)
+{
+	eprintln("\nUpload failed: {}", err.str())
+	if createdDraft and !cfg.yes and os.Isatty(os.StdinFd())
+	{
+		if confirmPrompt("Delete newly created draft release for " + cfg.tag + "? [y/N] ")
+		{
+			de = release.DeleteRelease(cfg.repo, rel.id, cfg.token)
+			if de != nil
+			{
+				eprintln("Failed to delete draft release #{}: {}", rel.id, de.str())
+			}
+			else
+			{
+				println("Deleted draft release #{} for {}.", rel.id, cfg.tag)
+			}
+		}
 	}
 }

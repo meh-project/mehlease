@@ -1,0 +1,277 @@
+@mod release
+@inc crypto
+@inc os
+@inc sort
+@inc strings
+
+// DistFile describes a matched release artifact or generated checksum file.
+class DistFile
+{
+	absPath:string
+	relPath:string
+	uploadName:string
+	size:int64
+	sha256:string
+
+	fn init(absPath:string, relPath:string, uploadName:string, size:int64)
+	{
+		self.absPath = absPath
+		self.relPath = relPath
+		self.uploadName = uploadName
+		self.size = size
+		self.sha256 = ""
+	}
+}
+
+// DistScanResult holds matched artifacts and ignored relative paths.
+class DistScanResult
+{
+	matched:[]DistFile
+	ignored:[]string
+
+	fn init()
+	{
+		self.matched = new([]DistFile)
+		self.ignored = new([]string)
+	}
+}
+
+// MatchesTag reports whether filename contains the normalized tag token with
+// delimiter/boundary guards to prevent prefix collisions (e.g. v0.82.0-rc1 or v0.82.00).
+fn MatchesTag(filename:string, tag:string) bool
+{
+	if tag == "" or filename == "" { ret false }
+	tokens = new([]string)
+	append(tokens, tag)
+	if (strings.HasPrefix(tag, "v") or strings.HasPrefix(tag, "V")) and len(tag) > 1
+	{
+		append(tokens, strings.Substring(tag, 1, len(tag) - 1))
+	}
+	targetHasPre = IsPrereleaseTag(tag) or ParseSemver(tag).prerelease != ""
+
+	for tok = tokens
+	{
+		if matchTokenWithBounds(filename, tok, targetHasPre) { ret true }
+	}
+	ret false
+}
+
+fn matchTokenWithBounds(filename:string, tok:string, targetHasPre:bool) bool
+{
+	fnBytes = strbytes(filename)
+	tLen = len(tok)
+	fLen = len(fnBytes)
+	pos:int64 = 0
+	for pos <= fLen - tLen
+	{
+		sub = strings.Substring(filename, pos, fLen - pos)
+		idx = strings.IndexOf(sub, tok)
+		if idx < 0 { break }
+		start = pos + idx
+		after = start + tLen
+
+		leftOk = start == 0 or isTokenDelimiter(int64(fnBytes[start - 1]))
+		rightOk = after == fLen or isTokenDelimiter(int64(fnBytes[after]))
+		if leftOk and rightOk
+		{
+			if !hasPrefixCollision(filename, fnBytes, after, targetHasPre)
+			{
+				ret true
+			}
+		}
+		pos = start + 1
+	}
+	ret false
+}
+
+fn isTokenDelimiter(ch:int64) bool
+{
+	// '-', '_', '.'
+	ret ch == 45 or ch == 95 or ch == 46
+}
+
+fn hasPrefixCollision(filename:string, fnBytes:[]byte, after:int64, targetHasPre:bool) bool
+{
+	fLen = len(fnBytes)
+	if after >= fLen { ret false }
+	nextCh = int64(fnBytes[after])
+	// Reject v0.82.0.0 when tag is v0.82.0
+	if nextCh == 46 and after + 1 < fLen
+	{
+		afterDot = int64(fnBytes[after + 1])
+		if afterDot >= 48 and afterDot <= 57 { ret true }
+	}
+	// If target tag is stable (no prerelease), reject -rc, -alpha, -beta, etc.
+	if !targetHasPre and (nextCh == 45 or nextCh == 95 or nextCh == 46)
+	{
+		rest = strings.ToLower(strings.Substring(filename, after + 1, fLen - after - 1))
+		markers = new([]string)
+		append(markers, "rc"); append(markers, "alpha"); append(markers, "beta")
+		append(markers, "dev"); append(markers, "test"); append(markers, "experimental")
+		append(markers, "pre"); append(markers, "canary"); append(markers, "snapshot")
+		for m = markers
+		{
+			if strings.HasPrefix(rest, m)
+			{
+				mLen = len(m)
+				if len(rest) == mLen { ret true }
+				c = int64(strbytes(rest)[mLen])
+				// Followed by digit or delimiter
+				if (c >= 48 and c <= 57) or isTokenDelimiter(c) { ret true }
+			}
+		}
+	}
+	ret false
+}
+
+fn isIgnoredSidecarOrTemp(name:string) bool
+{
+	if strings.HasPrefix(name, ".") { ret true }
+	lower = strings.ToLower(name)
+	if strings.HasSuffix(lower, ".tmp") or strings.HasSuffix(lower, ".part") or strings.HasSuffix(lower, ".swp") or strings.HasSuffix(name, "~")
+	{
+		ret true
+	}
+	if lower == "checksums.txt" or (strings.HasPrefix(lower, "checksums-") and strings.HasSuffix(lower, ".txt"))
+	{
+		ret true
+	}
+	ret false
+}
+
+// ScanDist recursively scans distDir for files matching tag.
+fn ScanDist(distDir:string, tag:string) DistScanResult, error
+{
+	if !os.Isdir(distDir)
+	{
+		ret new DistScanResult, error("dist directory not found: " + distDir)
+	}
+	res = new DistScanResult
+	e = walkDist(distDir, "", tag, res)
+	if e != nil { ret res, e }
+	ret res, nil
+}
+
+fn walkDist(baseDir:string, relPrefix:string, tag:string, res:DistScanResult) error
+{
+	dirPath = baseDir
+	if relPrefix != "" { dirPath = os.PathJoin(baseDir, relPrefix) }
+	entries, e = os.Readdir(dirPath)
+	if e != nil { ret error("read directory " + dirPath + ": " + e.str()) }
+	sort.Sort(entries)
+
+	for name = entries
+	{
+		if name == "." or name == ".." { continue }
+		rel = name
+		if relPrefix != "" { rel = relPrefix + "/" + name }
+		fullPath = os.PathJoin(dirPath, name)
+
+		if strings.HasPrefix(name, ".")
+		{
+			if !os.Isdir(fullPath) { append(res.ignored, rel) }
+			continue
+		}
+
+		info, se = os.StatInfo(fullPath)
+		if se != nil { ret error("stat " + fullPath + ": " + se.str()) }
+		if info.IsDir()
+		{
+			we = walkDist(baseDir, rel, tag, res)
+			if we != nil { ret we }
+			continue
+		}
+		if !info.IsRegular() { continue }
+
+		if isIgnoredSidecarOrTemp(name)
+		{
+			append(res.ignored, rel)
+			continue
+		}
+		if MatchesTag(name, tag)
+		{
+			append(res.matched, new DistFile(fullPath, rel, name, info.Size))
+		}
+		else
+		{
+			append(res.ignored, rel)
+		}
+	}
+	ret nil
+}
+
+// Sha256File computes the lowercase hex SHA-256 digest of a file.
+fn Sha256File(path:string) string, error
+{
+	data, e = os.ReadfileBytes(path)
+	if e != nil { ret "", e }
+	ret hexEncode(crypto.SHA256(data)), nil
+}
+
+fn hexEncode(data:[]byte) string
+{
+	digits = "0123456789abcdef"
+	dBytes = strbytes(digits)
+	out = bytes(len(data) * 2)
+	for i = 0; i < len(data); i += 1
+	{
+		v = int64(data[i])
+		out[i * 2] = dBytes[(v >> 4) & 15]
+		out[i * 2 + 1] = dBytes[v & 15]
+	}
+	ret str(out, 0, len(out))
+}
+
+// GenerateChecksums computes SHA-256 for each matched file, writes
+// <distDir>/checksums-<tag>.txt, and returns a DistFile that uploads as checksums.txt.
+fn GenerateChecksums(distDir:string, tag:string, files:[]DistFile) DistFile, error
+{
+	// Sort a copy of indices by uploadName for stable output
+	ordered = new([]DistFile)
+	for f = files { append(ordered, f) }
+	for i = 1; i < len(ordered); i += 1
+	{
+		cur = ordered[i]
+		j = i - 1
+		for j >= 0 and ordered[j].uploadName > cur.uploadName
+		{
+			ordered[j + 1] = ordered[j]
+			j -= 1
+		}
+		ordered[j + 1] = cur
+	}
+
+	content = ""
+	for f = ordered
+	{
+		if f.sha256 == ""
+		{
+			h, he = Sha256File(f.absPath)
+			if he != nil { ret nil, error("sha256 " + f.relPath + ": " + he.str()) }
+			f.sha256 = h
+		}
+		content = content + f.sha256 + "  " + f.uploadName + "\n"
+	}
+
+	csName = "checksums-" + tag + ".txt"
+	csPath = os.PathJoin(distDir, csName)
+	we = os.Writefile(csPath, content)
+	if we != nil { ret nil, error("write " + csPath + ": " + we.str()) }
+
+	df = new DistFile(csPath, csName, "checksums.txt", len(content))
+	df.sha256 = hexEncode(crypto.SHA256(strbytes(content)))
+	ret df, nil
+}
+
+// FormatBytes returns a human-readable size string.
+fn FormatBytes(n:int64) string
+{
+	if n < 1024 { ret IntStr(n) + " B" }
+	if n < 1048576
+	{
+		kb = (n * 10 + 512) / 1024
+		ret IntStr(kb / 10) + "." + IntStr(kb % 10) + " KiB"
+	}
+	mb = (n * 10 + 524288) / 1048576
+	ret IntStr(mb / 10) + "." + IntStr(mb % 10) + " MiB"
+}

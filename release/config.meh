@@ -1,0 +1,157 @@
+@mod release
+@inc args
+@inc os
+@inc strings
+
+// Config holds the resolved CLI options and repository/auth state.
+class Config
+{
+	repoPath:string
+	repo:string
+	tag:string
+	dir:string
+	tui:bool
+	draft:bool
+	publish:bool
+	prerelease:bool
+	prereleaseSet:bool
+	title:string
+	notes:string
+	notesFile:string
+	generateNotes:bool
+	yes:bool
+	dryRun:bool
+	noChecksums:bool
+	token:string
+
+	fn init()
+	{
+		self.repoPath = "."
+		self.repo = ""
+		self.tag = ""
+		self.dir = "dist"
+		self.tui = false
+		self.draft = true
+		self.publish = false
+		self.prerelease = false
+		self.prereleaseSet = false
+		self.title = ""
+		self.notes = ""
+		self.notesFile = ""
+		self.generateNotes = false
+		self.yes = false
+		self.dryRun = false
+		self.noChecksums = false
+		self.token = ""
+	}
+}
+
+// BuildCommand constructs the mehlease CLI command tree.
+fn BuildCommand(handler:fn (args.ArgParser, []string) error) args.Command
+{
+	root = new args.Command("mehlease", "Upload tag-scoped dist/ artifacts to a GitHub Release")
+	root.addStr("t", "tag", "Target git tag (defaults to latest semver tag)", "")
+	root.addStr("r", "repo", "GitHub owner/repo (defaults to origin remote)", "")
+	root.addStr("d", "dir", "Artifacts directory (relative to repo path)", "dist")
+	root.addFlag("T", "tui", "Interactive TUI tag picker")
+	root.addFlag("", "draft", "Create or keep release as a draft (default)")
+	root.addFlag("", "publish", "Publish the release (sets draft: false)")
+	root.addFlag("", "prerelease", "Mark release as a prerelease")
+	root.addStr("", "title", "Release title (defaults to tag)", "")
+	root.addStr("", "notes", "Release notes text", "")
+	root.addStr("", "notes-file", "Read release notes from file", "")
+	root.addFlag("", "generate-notes", "Auto-generate release notes on GitHub")
+	root.addFlag("y", "yes", "Skip confirmation prompts")
+	root.addFlag("f", "force", "Alias for --yes")
+	root.addFlag("", "dry-run", "Preview matched files and actions without modifying GitHub")
+	root.addFlag("", "no-checksums", "Skip generating checksums-<tag>.txt")
+	root.addPosList("args", "Optional [tag] or [repo_path tag]")
+	root.setHandler(handler)
+	ret root
+}
+
+// ParseConfig populates a Config from parsed CLI options and positional args.
+fn ParseConfig(opt:args.ArgParser, posArgs:[]string) Config, error
+{
+	cfg = new Config
+	if len(posArgs) == 0
+	{
+		posArgs = opt.getPosStrList("args")
+	}
+	if len(posArgs) == 1
+	{
+		cfg.tag = strings.Trim(posArgs[0])
+	}
+	else if len(posArgs) == 2
+	{
+		cfg.repoPath = strings.Trim(posArgs[0])
+		cfg.tag = strings.Trim(posArgs[1])
+	}
+	else if len(posArgs) > 2
+	{
+		ret cfg, error("expected at most 2 positional arguments: [tag] or [repo_path tag]")
+	}
+
+	tagFlag = strings.Trim(opt.getStr("tag"))
+	if tagFlag != "" { cfg.tag = tagFlag }
+
+	cfg.repo = strings.Trim(opt.getStr("repo"))
+	cfg.dir = strings.Trim(opt.getStr("dir"))
+	if cfg.dir == "" { cfg.dir = "dist" }
+	cfg.tui = opt.getBool("tui")
+	cfg.publish = opt.getBool("publish")
+	cfg.draft = !cfg.publish
+	if opt.getBool("prerelease")
+	{
+		cfg.prerelease = true
+		cfg.prereleaseSet = true
+	}
+	cfg.title = opt.getStr("title")
+	cfg.notes = opt.getStr("notes")
+	cfg.notesFile = opt.getStr("notes-file")
+	cfg.generateNotes = opt.getBool("generate-notes")
+	cfg.yes = opt.getBool("yes") or opt.getBool("force")
+	cfg.dryRun = opt.getBool("dry-run")
+	cfg.noChecksums = opt.getBool("no-checksums")
+
+	if cfg.notes != "" and cfg.notesFile != ""
+	{
+		ret cfg, error("--notes and --notes-file cannot both be specified")
+	}
+	if cfg.notesFile != ""
+	{
+		nfPath = ResolvePath(cfg.repoPath, cfg.notesFile)
+		content, e = os.Readfile(nfPath)
+		if e != nil { ret cfg, error("read --notes-file: " + e.str()) }
+		cfg.notes = content
+	}
+	if !os.Isdir(cfg.repoPath)
+	{
+		ret cfg, error("repository path is not a directory: " + cfg.repoPath)
+	}
+	ret cfg, nil
+}
+
+// ResolvePath resolves path relative to baseDir when path is not absolute.
+fn ResolvePath(baseDir:string, path:string) string
+{
+	if os.IsAbs(path) or baseDir == "" or baseDir == "." { ret path }
+	ret os.PathJoin(baseDir, path)
+}
+
+// ResolveGitHubToken reads GITHUB_TOKEN, GH_TOKEN, or falls back to `gh auth token`.
+fn ResolveGitHubToken() string, error
+{
+	t1, ok1 = os.Getenv("GITHUB_TOKEN")
+	if ok1 and strings.Trim(t1) != "" { ret strings.Trim(t1), nil }
+	t2, ok2 = os.Getenv("GH_TOKEN")
+	if ok2 and strings.Trim(t2) != "" { ret strings.Trim(t2), nil }
+	cmdArgs = new([]string)
+	append(cmdArgs, "gh"); append(cmdArgs, "auth"); append(cmdArgs, "token")
+	out, e = RunCmd(".", cmdArgs)
+	if e == nil and strings.Trim(out) != ""
+	{
+		ret strings.Trim(out), nil
+	}
+	ret "", error("GitHub token not found: set GITHUB_TOKEN, GH_TOKEN, or run `gh auth login`")
+}

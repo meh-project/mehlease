@@ -1,0 +1,254 @@
+@mod tui
+@inc ansi
+@inc os
+@inc runtime
+@inc strings
+@inc term
+
+class Program
+{
+	Model:Model
+	Inbox:chan[MessageBox]
+	InputFd:int64
+	OutputFd:int64
+	Columns:int64
+	Rows:int64
+	Pulses:chan[int64]
+	colour:bool
+	fullRedraw:bool
+	front:Screen
+	back:Screen
+	output:[]byte
+	fn init(model:Model, inputFd:int64, outputFd:int64, pulses:chan[int64])
+	{
+		self.Model = model
+		self.Inbox = new(chan[MessageBox], 128)
+		self.InputFd = inputFd
+		self.OutputFd = outputFd
+		self.Columns = 80
+		self.Rows = 24
+		self.Pulses = pulses
+		noColourValue, noColour = os.Getenv("NO_COLOR")
+		self.colour = !noColour
+		self.fullRedraw = true
+		self.output = bytesReserve(4096)
+	}
+	fn Messages() chan[MessageBox] { ret self.Inbox }
+	fn Send(message:UIMessage)
+	{
+		inbox = self.Inbox
+		inbox <- new MessageBox(message)
+	}
+	fn dimensions()
+	{
+		columns, rows, e = term.Size(self.OutputFd)
+		if e == nil and columns > 0 and rows > 0
+		{
+			if columns != self.Columns or rows != self.Rows
+			{
+				self.fullRedraw = true
+				self.releaseFrames()
+			}
+			self.Columns = columns
+			self.Rows = rows
+		}
+	}
+	fn releaseFrames()
+	{
+		self.front = nil
+		self.back = nil
+	}
+	fn ensureFrames()
+	{
+		if self.front != nil and self.back != nil and
+			self.front.Columns == self.Columns and self.front.Rows == self.Rows and
+			self.back.Columns == self.Columns and self.back.Rows == self.Rows { ret }
+		self.releaseFrames()
+		self.front = NewScreen(self.Columns, self.Rows)
+		self.back = NewScreen(self.Columns, self.Rows)
+	}
+	fn write(value:string) error
+	{
+		offset:int64 = 0
+		for offset < len(value)
+		{
+			written, e = os.WriteStr(self.OutputFd, strings.Substring(value, offset, len(value) - offset))
+			if e != nil
+			{
+				description:string = e.str()
+				wouldBlock = isWouldBlock(e.str())
+				e = nil
+				if wouldBlock
+				{
+					description = ""
+					sleep(1)
+					continue
+				}
+				ret error("tui: terminal write failed: " + description)
+			}
+			if written <= 0 { ret error("tui: terminal write made no progress") }
+			offset += written
+		}
+		ret nil
+	}
+	fn writeBytes(value:[]byte) error
+	{
+		offset:int64 = 0
+		for offset < len(value)
+		{
+			written, e = os.Write(self.OutputFd, value[offset:len(value)])
+			if e != nil
+			{
+				description:string = e.str()
+				wouldBlock = isWouldBlock(e.str())
+				e = nil
+				if wouldBlock
+				{
+					description = ""
+					sleep(1)
+					continue
+				}
+				ret error("tui: terminal write failed: " + description)
+			}
+			if written <= 0 { ret error("tui: terminal write made no progress") }
+			offset += written
+		}
+		ret nil
+	}
+	fn render() error
+	{
+		self.ensureFrames()
+		self.back.reset()
+		self.Model.View(self.back)
+		self.output = DiffInto(self.front, self.back, self.fullRedraw, self.colour, self.output)
+		e = self.writeBytes(self.output)
+		if e != nil { ret e }
+		previous = self.front
+		self.front = self.back
+		self.back = previous
+		self.fullRedraw = false
+		ret nil
+	}
+	fn Run() error { ret programRun(self) }
+}
+
+// Run takes responsibility for restoring the terminal on every exit path.
+fn tickLoop(ticks:chan[UIMessage], pulses:chan[int64], stop:chan[bool], done:chan[bool])
+{
+	defer { done <- true }
+	stopSignal:bool
+	for
+	{
+		sleep(12)
+		select
+		{
+			case stopSignal = <-stop: { ret }
+			default: { }
+		}
+		select
+		{
+			case ticks <- NewTick(now()): { }
+			case stopSignal = <-stop: { ret }
+		}
+		select
+		{
+		case pulses <- 1: { }
+		default: { }
+		}
+	}
+}
+
+fn programRun(p:Program) error
+{
+	defer p.releaseFrames()
+	if !term.IsTerminal(p.InputFd) or !term.IsTerminal(p.OutputFd)
+	{
+		ret error("tui: stdin and stdout must be terminals")
+	}
+	original, e = term.Get(p.InputFd)
+	if e != nil { ret error("tui: cannot save terminal state: " + e.str()) }
+	defer terminalCleanupError(term.Set(p.InputFd, original))
+	raw, e = term.Raw(original)
+	if e != nil { ret error("tui: cannot prepare raw terminal state: " + e.str()) }
+	e = term.Set(p.InputFd, raw)
+	if e != nil { ret error("tui: cannot enter raw input mode: " + e.str()) }
+	e = os.SetNonBlocking(p.InputFd, true)
+	if e != nil { ret error("tui: cannot prepare non-blocking input: " + e.str()) }
+	defer terminalCleanupError(os.SetNonBlocking(p.InputFd, false))
+	defer terminalCleanupError(p.write(MouseProtocolDisable + ansi.MainScreen + ansi.NoBracketedPaste + KeyboardProtocolDisable + ansi.ShowCursor + ansi.Reset + "\n"))
+	e = p.write(ansi.AlternateScreen + ansi.BracketedPaste + KeyboardProtocolEnable + MouseProtocolEnable + ansi.HideCursor + ansi.ClearScreen + ansi.CursorHome)
+	if e != nil { ret error("tui: cannot initialise terminal: " + e.str()) }
+	p.dimensions()
+	_ = p.Model.Update(NewResize(p.Columns, p.Rows))
+	message:UIMessage
+	box:MessageBox
+	tick:UIMessage
+	inbox = p.Inbox
+	decoder = NewDecoder()
+	ticks = new(chan[UIMessage], 4)
+	stopTicker = new(chan[bool], 1)
+	tickerDone = new(chan[bool], 1)
+	ticker = co tickLoop(ticks, p.Pulses, stopTicker, tickerDone)
+	defer { stopTicker <- true; stopped:bool = <-tickerDone }
+	renderedVersion:int64 = -1
+	running = true
+	for running
+	{
+		keys, inputError = pollKeys(p.InputFd, decoder)
+		if inputError != nil
+		{
+			e = inputError
+			_ = p.Model.Update(NewQuit("input closed"))
+			running = false
+			break
+		}
+		for key = keys
+		{
+			if !p.Model.Update(key) { running = false }
+		}
+		version = p.Model.RenderVersion()
+		if p.fullRedraw or version != renderedVersion
+		{
+			e = p.render()
+			if e != nil
+			{
+				_ = p.Model.Update(NewQuit("render failed"))
+				running = false
+				break
+			}
+			renderedVersion = version
+		}
+		select
+		{
+			case box = <-inbox:
+			{
+				if box == nil { continue }
+				message = box.Value
+				if message == nil { continue }
+				if !p.Model.Update(message) { running = false }
+			}
+			case tick = <-ticks:
+			{
+				if !p.Model.Update(tick) { running = false }
+				oldColumns = p.Columns
+				oldRows = p.Rows
+				p.dimensions()
+				if oldColumns != p.Columns or oldRows != p.Rows
+				{
+					if !p.Model.Update(NewResize(p.Columns, p.Rows)) { running = false }
+				}
+			}
+		}
+	}
+	ret e
+}
+
+fn NewProgram(model:Model, inputFd:int64, outputFd:int64, pulses:chan[int64]) Program
+{
+	ret new Program(model, inputFd, outputFd, pulses)
+}
+
+fn terminalCleanupError(e:error)
+{
+	if e != nil { eprintln("tui: terminal cleanup failed: " + e.str()) }
+}

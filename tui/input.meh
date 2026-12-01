@@ -1,0 +1,414 @@
+@mod tui
+@inc utf8
+@inc os
+@inc runtime
+@inc strings
+
+class Decoder
+{
+	escape:bool
+	sequenceBuffer:[]byte
+	sequenceLength:int64
+	utf8:string
+	paste:bool
+	pasteValue:string
+	buffer:[]byte
+	byteBuffer:[]byte
+	empty:[]UIMessage
+	events:[]UIMessage
+	messagePool:[]UIMessage
+	messageIndex:int64
+	reuseEvents:bool
+	fn init()
+	{
+		self.escape = false
+		self.sequenceBuffer = bytes(64)
+		self.sequenceLength = 0
+		self.utf8 = ""
+		self.paste = false
+		self.pasteValue = ""
+		self.buffer = bytes(64)
+		self.byteBuffer = bytes(1)
+		self.empty = new([]UIMessage)
+		self.events = new([]UIMessage)
+		self.messagePool = new([]UIMessage)
+		for i = 0; i < len(self.buffer); i += 1
+		{
+			append(self.messagePool, new UIMessage(MessageKey))
+		}
+		self.messageIndex = 0
+		self.reuseEvents = false
+	}
+	fn reset()
+	{
+		self.escape = false
+		self.sequenceLength = 0
+	}
+	fn sequenceText() string { ret str(self.sequenceBuffer, 0, self.sequenceLength) }
+	fn appendSequence(value:int64)
+	{
+		if self.sequenceLength >= len(self.sequenceBuffer) { ret }
+		self.sequenceBuffer[self.sequenceLength] = inputByte(value)
+		self.sequenceLength = self.sequenceLength + 1
+	}
+	fn key(code:int64, text:string) UIMessage
+	{
+		if !self.reuseEvents
+		{
+			ret NewKey(code, text)
+		}
+		if self.messageIndex >= len(self.messagePool)
+		{
+			ret NewKey(code, text)
+		}
+		message = self.messagePool[self.messageIndex]
+		self.messageIndex = self.messageIndex + 1
+		message.Kind = MessageKey
+		message.Code = code
+		message.Text = text
+		ret message
+	}
+	fn Flush() []UIMessage
+	{
+		if !self.escape { ret self.empty }
+		result = self.empty
+		resultAllocated:bool = false
+		if self.reuseEvents
+		{
+			result = self.events
+			resultAllocated = true
+		}
+		if self.escape
+		{
+			result, resultAllocated = appendDecoderResult(result, self.key(KeyEscape, ""), resultAllocated)
+			self.reset()
+		}
+		ret result
+	}
+	fn special(sequence:string) UIMessage
+	{
+		if sequence == "[200~" { self.paste = true; self.pasteValue = ""; ret nil }
+		if sequence == "[A" { ret self.key(KeyUp, "") }
+		if sequence == "[B" { ret self.key(KeyDown, "") }
+		if sequence == "[C" { ret self.key(KeyRight, "") }
+		if sequence == "[D" { ret self.key(KeyLeft, "") }
+		if sequence == "[H" or sequence == "[1~" { ret self.key(KeyHome, "") }
+		if sequence == "[F" or sequence == "[4~" { ret self.key(KeyEnd, "") }
+		if sequence == "[3~" { ret self.key(KeyDelete, "") }
+		if sequence == "[3;3~" { ret self.key(KeyAltDelete, "") }
+		if sequence == "[3;5~" { ret self.key(KeyCtrlDelete, "") }
+		if sequence == "[27;3;127~" or sequence == "[127;3u" { ret self.key(KeyAltBackspace, "") }
+		if sequence == "[27;5;127~" or sequence == "[127;5u" { ret self.key(KeyCtrlBackspace, "") }
+		if sequence == "[5~" { ret self.key(KeyPageUp, "") }
+		if sequence == "[6~" { ret self.key(KeyPageDown, "") }
+		if sequence == "[5;5~" or sequence == "[5;5u" or sequence == "[53;5u" { ret self.key(KeyCtrlPageUp, "") }
+		if sequence == "[6;5~" or sequence == "[6;5u" or sequence == "[54;5u" { ret self.key(KeyCtrlPageDown, "") }
+		if sequence == "[23~" { ret self.key(KeyF11, "") }
+		if sequence == "[24~" { ret self.key(KeyF12, "") }
+		if sequence == "[21~" { ret self.key(KeyF10, "") }
+		if sequence == "[1;3D" or sequence == "[1;9D" { ret self.key(KeyAltLeft, "") }
+		if sequence == "[1;3C" or sequence == "[1;9C" { ret self.key(KeyAltRight, "") }
+		if sequence == "[1;3A" or sequence == "[1;9A" { ret self.key(KeyAltUp, "") }
+		if sequence == "[1;3B" or sequence == "[1;9B" { ret self.key(KeyAltDown, "") }
+		if sequence == "[1;2D" { ret self.key(KeyShiftLeft, "") }
+		if sequence == "[1;2C" { ret self.key(KeyShiftRight, "") }
+		if sequence == "[1;2A" { ret self.key(KeyShiftUp, "") }
+		if sequence == "[1;2B" { ret self.key(KeyShiftDown, "") }
+		if sequence == "[1;2H" { ret self.key(KeyShiftHome, "") }
+		if sequence == "[1;2F" or sequence == "[4;2~" { ret self.key(KeyShiftEnd, "") }
+		if sequence == "[1;4D" { ret self.key(KeyShiftAltLeft, "") }
+		if sequence == "[1;4C" { ret self.key(KeyShiftAltRight, "") }
+		if sequence == "[65;2u" { ret self.key(KeyShiftUp, "") }
+		if sequence == "[66;2u" { ret self.key(KeyShiftDown, "") }
+		if sequence == "[67;2u" { ret self.key(KeyShiftRight, "") }
+		if sequence == "[68;2u" { ret self.key(KeyShiftLeft, "") }
+		if sequence == "[68;4u" { ret self.key(KeyShiftAltLeft, "") }
+		if sequence == "[67;4u" { ret self.key(KeyShiftAltRight, "") }
+		if sequence == "[72;2u" { ret self.key(KeyShiftHome, "") }
+		if sequence == "[70;2u" { ret self.key(KeyShiftEnd, "") }
+		if sequence == "[27u" { ret self.key(KeyEscape, "") }
+		if sequence == "[122;6u" or sequence == "[122;8u" { ret self.key(KeyCtrlShiftZ, "") }
+		if sequence == "[122;5u" or sequence == "[26;5u" { ret self.key(KeyCtrlZ, "") }
+		if sequence == "[25;5u" { ret self.key(KeyCtrlY, "") }
+		if sequence == "[7;5u" { ret self.key(KeyCtrlG, "") }
+		if sequence == "[113;5u" { ret self.key(KeyCtrlQ, "") }
+		if sequence == "[112;5u" { ret self.key(KeyCtrlP, "") }
+		if sequence == "[119;5u" { ret self.key(KeyCtrlW, "") }
+		if sequence == "[115;5u" { ret self.key(KeyCtrlS, "") }
+		if sequence == "[115;6u" or sequence == "[115;8u" { ret self.key(KeyCtrlShiftS, "") }
+		if sequence == "[111;5u" { ret self.key(KeyCtrlO, "") }
+		if sequence == "[102;5u" { ret self.key(KeyCtrlF, "") }
+		if sequence == "[114;5u" { ret self.key(KeyCtrlR, "") }
+		if sequence == "[100;5u" { ret self.key(KeyCtrlD, "") }
+		if sequence == "[100;6u" or sequence == "[100;8u" { ret self.key(KeyCtrlShiftD, "") }
+		if sequence == "[106;5u" { ret self.key(KeyCtrlJ, "") }
+		if sequence == "[106;6u" or sequence == "[106;8u" { ret self.key(KeyCtrlShiftJ, "") }
+		if sequence == "[108;5u" { ret self.key(KeyCtrlL, "") }
+		if sequence == "[22;5u" { ret self.key(KeyCtrlV, "") }
+		if sequence == "[120;5u" { ret self.key(KeyCtrlX, "") }
+		if sequence == "[99;5u" or sequence == "[99;9u" { ret self.key(KeyCtrlC, "") }
+		if sequence == "[118;5u" or sequence == "[118;9u" { ret self.key(KeyCtrlV, "") }
+		if sequence == "[13;2u" or sequence == "[13;2~" or sequence == "[27;2;13~" { ret self.key(KeyShiftEnter, "\n") }
+		if sequence == "[13;3u" or sequence == "[13;3~" or sequence == "[27;3;13~" { ret self.key(KeyAltEnter, "\n") }
+		ret nil
+	}
+	fn mouse(sequence:string, release:bool) UIMessage
+	{
+		if !strings.HasPrefix(sequence, "[<") { ret nil }
+		body = strings.Substring(sequence, 2, len(sequence) - 3)
+		parts = strings.Split(body, ";")
+		if len(parts) != 3 { ret nil }
+		encoded, valid = decoderNumber(parts[0])
+		column, columnValid = decoderNumber(parts[1])
+		row, rowValid = decoderNumber(parts[2])
+		if !valid or !columnValid or !rowValid or column < 1 or row < 1 { ret nil }
+		shift = (encoded & 4) != 0
+		alt = (encoded & 8) != 0
+		ctrl = (encoded & 16) != 0
+		button = encoded & 3
+		action = MousePress
+		if (encoded & 64) != 0
+		{
+			action = MouseWheel
+			button = MouseWheelUp
+			if (encoded & 1) != 0 { button = MouseWheelDown }
+		}
+		else if (encoded & 32) != 0 { action = MouseDrag }
+		else if release { action = MouseRelease }
+		if action == MouseDrag and button != MouseLeft and button != MouseMiddle and button != MouseRight { ret nil }
+		ret NewMouse(column - 1, row - 1, button, action, shift, alt, ctrl)
+	}
+	fn Feed(value:int64) []UIMessage
+	{
+		result = self.empty
+		resultAllocated:bool = false
+		if self.reuseEvents
+		{
+			result = self.events
+			resultAllocated = true
+		}
+		if self.paste
+		{
+			self.byteBuffer[0] = inputByte(value)
+			self.pasteValue = self.pasteValue + str(self.byteBuffer, 0, 1)
+			if strings.HasSuffix(self.pasteValue, "\e[201~")
+			{
+				pasted = strings.Substring(self.pasteValue, 0, len(self.pasteValue) - 6)
+				self.paste = false
+				self.pasteValue = ""
+				if len(pasted) > 0 { result, resultAllocated = appendDecoderResult(result, self.key(KeyNone, pasted), resultAllocated) }
+			}
+			ret result
+		}
+		if self.escape
+		{
+			if self.sequenceLength >= 2 and self.sequenceBuffer[0] == 91 and self.sequenceBuffer[1] == 60
+			{
+				self.appendSequence(value)
+				if value == 77 or value == 109
+				{
+					mouse = self.mouse(self.sequenceText(), value == 109)
+					self.reset()
+					result, resultAllocated = appendDecoderResult(result, mouse, resultAllocated)
+				}
+				else if self.sequenceLength > 64 { self.reset() }
+				ret result
+			}
+			if value == 8 or value == 127
+			{
+				self.reset()
+				result, resultAllocated = appendDecoderResult(result, self.key(KeyAltBackspace, ""), resultAllocated)
+				ret result
+			}
+			if value == 98
+			{
+				self.reset()
+				result, resultAllocated = appendDecoderResult(result, self.key(KeyAltLeft, ""), resultAllocated)
+				ret result
+			}
+			if value == 102
+			{
+				self.reset()
+				result, resultAllocated = appendDecoderResult(result, self.key(KeyAltRight, ""), resultAllocated)
+				ret result
+			}
+			if value == 10 or value == 13
+			{
+				self.reset()
+				result, resultAllocated = appendDecoderResult(result, self.key(KeyAltEnter, "\n"), resultAllocated)
+				ret result
+			}
+			if value == 91 or value == 59 or value == 60 or (value >= 48 and value <= 57) or
+				(value >= 65 and value <= 90) or value == 109 or value == 117
+			{
+				self.appendSequence(value)
+				if self.sequenceLength > 64 { self.reset(); ret result }
+				if value == 77 or value == 109
+				{
+					mouse = self.mouse(self.sequenceText(), value == 109)
+					self.reset()
+					result, resultAllocated = appendDecoderResult(result, mouse, resultAllocated)
+				}
+				else if (value >= 65 and value <= 90) or value == 117 or value == 126
+				{
+					key = self.special(self.sequenceText())
+					self.reset()
+					result, resultAllocated = appendDecoderResult(result, key, resultAllocated)
+				}
+				ret result
+			}
+			if value == 126
+			{
+				self.appendSequence(126)
+				key = self.special(self.sequenceText())
+				self.reset()
+			result, resultAllocated = appendDecoderResult(result, key, resultAllocated)
+				ret result
+			}
+			result, resultAllocated = appendDecoderResult(result, self.key(KeyEscape, ""), resultAllocated)
+			self.reset()
+		}
+		if value == 27
+		{
+			self.escape = true
+			self.sequenceLength = 0
+			ret result
+		}
+		if value == 3 { result, resultAllocated = appendDecoderResult(result, self.key(KeyCtrlC, ""), resultAllocated)
+ ret result }
+		if value == 4 { result, resultAllocated = appendDecoderResult(result, self.key(KeyCtrlD, ""), resultAllocated)
+ ret result }
+		if value == 12 { result, resultAllocated = appendDecoderResult(result, self.key(KeyCtrlL, ""), resultAllocated)
+ ret result }
+		if value == 17 { result, resultAllocated = appendDecoderResult(result, self.key(KeyCtrlQ, ""), resultAllocated)
+	 ret result }
+		if value == 16 { result, resultAllocated = appendDecoderResult(result, self.key(KeyCtrlP, ""), resultAllocated)
+	 ret result }
+		if value == 23 { result, resultAllocated = appendDecoderResult(result, self.key(KeyCtrlW, ""), resultAllocated)
+	 ret result }
+		if value == 19 { result, resultAllocated = appendDecoderResult(result, self.key(KeyCtrlS, ""), resultAllocated)
+	 ret result }
+		if value == 15 { result, resultAllocated = appendDecoderResult(result, self.key(KeyCtrlO, ""), resultAllocated)
+	 ret result }
+		if value == 6 { result, resultAllocated = appendDecoderResult(result, self.key(KeyCtrlF, ""), resultAllocated)
+ ret result }
+		if value == 18 { result, resultAllocated = appendDecoderResult(result, self.key(KeyCtrlR, ""), resultAllocated)
+ ret result }
+		if value == 7 { result, resultAllocated = appendDecoderResult(result, self.key(KeyCtrlG, ""), resultAllocated)
+ ret result }
+		if value == 22 { result, resultAllocated = appendDecoderResult(result, self.key(KeyCtrlV, ""), resultAllocated)
+ ret result }
+		if value == 24 { result, resultAllocated = appendDecoderResult(result, self.key(KeyCtrlX, ""), resultAllocated)
+ ret result }
+		if value == 25 { result, resultAllocated = appendDecoderResult(result, self.key(KeyCtrlY, ""), resultAllocated)
+ ret result }
+		if value == 26 { result, resultAllocated = appendDecoderResult(result, self.key(KeyCtrlZ, ""), resultAllocated)
+ ret result }
+		if value == 9 { result, resultAllocated = appendDecoderResult(result, self.key(KeyTab, "\t"), resultAllocated)
+ ret result }
+		if value == 10 or value == 13 { result, resultAllocated = appendDecoderResult(result, self.key(KeyEnter, "\n"), resultAllocated)
+ ret result }
+		if value == 8 or value == 127 { result, resultAllocated = appendDecoderResult(result, self.key(KeyBackspace, ""), resultAllocated)
+ ret result }
+		if value < 32 { ret result }
+		self.byteBuffer[0] = inputByte(value)
+		self.utf8 = self.utf8 + str(self.byteBuffer, 0, 1)
+		data = strbytes(self.utf8)
+		_, width, e = utf8.DecodeRune(data, 0)
+		if e != nil { ret result }
+		result, resultAllocated = appendDecoderResult(result, self.key(KeyNone, str(data, 0, width)), resultAllocated)
+		self.utf8 = str(data, width, len(data) - width)
+		ret result
+	}
+}
+
+fn inputByte(value:int64) byte
+{
+	for candidate:byte = 0; candidate < 255; candidate += 1
+	{
+		if int(candidate) == value { ret candidate }
+	}
+	if value == 255 { ret 255 }
+	ret 0
+}
+
+fn decoderClearEvents(decoder:Decoder)
+{
+	for i = 0; i < len(decoder.events); i = i + 1
+	{
+		decoder.events[i] = nil
+	}
+	unsafe
+	{
+		rawStore64(rawAddr(decoder.events), 8, 0)
+	}
+	decoder.messageIndex = 0
+}
+
+fn appendDecoderResult(result:[]UIMessage, message:UIMessage, allocated:bool) []UIMessage, bool
+{
+	if message == nil { ret result, allocated }
+	if !allocated { result = new([]UIMessage); allocated = true }
+	append(result, message)
+	ret result, allocated
+}
+
+fn decoderNumber(value:string) int64, bool
+{
+	if len(value) == 0 { ret 0, false }
+	result:int64 = 0
+	for character = strbytes(value)
+	{
+		if int(character) < 48 or int(character) > 57 { ret 0, false }
+		result = result * 10 + int(character) - 48
+		if result > 1000000 { ret 0, false }
+	}
+	ret result, true
+}
+
+fn NewDecoder() Decoder { ret new Decoder }
+
+fn isWouldBlock(message:string) bool
+{
+	result = message == "errno 35" or message == "errno 11"
+	ret result
+}
+
+fn pollKeys(fd:int64, decoder:Decoder) []UIMessage, error
+{
+	data = decoder.buffer
+	n, e = os.Read(fd, data)
+	keys = decoder.empty
+	resultError:error
+	if e != nil
+	{
+		description:string = e.str()
+		wouldBlock = isWouldBlock(e.str())
+		e = nil
+		if wouldBlock
+		{
+			description = ""
+			decoderClearEvents(decoder)
+			decoder.reuseEvents = true
+			keys = decoder.Flush()
+			decoder.reuseEvents = false
+		}
+		else
+		{
+			keys = new([]UIMessage)
+			resultError = error("tui: input read failed: " + description)
+		}
+	}
+	else if n > 0
+	{
+		decoderClearEvents(decoder)
+		decoder.reuseEvents = true
+		for i = 0; i < n; i += 1
+		{
+			_ = decoder.Feed(int(data[i]))
+		}
+		decoder.reuseEvents = false
+		keys = decoder.events
+	}
+	ret keys, resultError
+}
