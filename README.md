@@ -31,7 +31,7 @@ mehlease --dry-run
 mehlease --tui
 
 # Release a specific tag from another repository directory
-mehlease /path/to/repo v0.82.0 --publish --generate-notes
+mehlease /path/to/repo v0.82.0 --generate-notes
 ```
 
 ### Key Options
@@ -40,7 +40,7 @@ mehlease /path/to/repo v0.82.0 --publish --generate-notes
 - `-r, --repo <owner/repo>`: GitHub `owner/repo` (defaults to `git remote get-url origin`).
 - `-d, --dir <path>`: Artifacts directory (default: `dist`).
 - `-T, --tui`: Interactive TUI tag picker (with non-TTY fallback).
-- `--draft` / `--publish`: Create/keep as draft (default) or publish (`draft: false`).
+- `--draft`: Create or keep release as a draft (default: published).
 - `--prerelease`: Mark as prerelease (otherwise auto-detected from `-rc`, `-alpha`, `-beta`, `-dev`, `-test`, `-experimental`, etc.).
 - `--title`, `--notes`, `--notes-file`, `--generate-notes`: Release metadata.
 - `-y, --yes`, `-f, --force`: Skip confirmation prompts.

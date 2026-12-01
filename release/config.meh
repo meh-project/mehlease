@@ -12,7 +12,6 @@ class Config
 	dir:string
 	tui:bool
 	draft:bool
-	publish:bool
 	prerelease:bool
 	prereleaseSet:bool
 	title:string
@@ -31,8 +30,7 @@ class Config
 		self.tag = ""
 		self.dir = "dist"
 		self.tui = false
-		self.draft = true
-		self.publish = false
+		self.draft = false
 		self.prerelease = false
 		self.prereleaseSet = false
 		self.title = ""
@@ -54,8 +52,7 @@ fn BuildCommand(handler:fn (args.ArgParser, []string) error) args.Command
 	root.addStr("r", "repo", "GitHub owner/repo (defaults to origin remote)", "")
 	root.addStr("d", "dir", "Artifacts directory (relative to repo path)", "dist")
 	root.addFlag("T", "tui", "Interactive TUI tag picker")
-	root.addFlag("", "draft", "Create or keep release as a draft (default)")
-	root.addFlag("", "publish", "Publish the release (sets draft: false)")
+	root.addFlag("", "draft", "Create or keep release as a draft")
 	root.addFlag("", "prerelease", "Mark release as a prerelease")
 	root.addStr("", "title", "Release title (defaults to tag)", "")
 	root.addStr("", "notes", "Release notes text", "")
@@ -99,8 +96,7 @@ fn ParseConfig(opt:args.ArgParser, posArgs:[]string) Config, error
 	cfg.dir = strings.Trim(opt.getStr("dir"))
 	if cfg.dir == "" { cfg.dir = "dist" }
 	cfg.tui = opt.getBool("tui")
-	cfg.publish = opt.getBool("publish")
-	cfg.draft = !cfg.publish
+	cfg.draft = opt.getBool("draft")
 	if opt.getBool("prerelease")
 	{
 		cfg.prerelease = true
