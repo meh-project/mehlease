@@ -3,7 +3,6 @@
 fn targets()
 {
 	p = mehk.Project("local/mehlease")
-	p.Version("0.1.0")
 	b = p.Binary("mehlease")
 	b.Source("main.meh")
 	p.Asset("gitmeh")
