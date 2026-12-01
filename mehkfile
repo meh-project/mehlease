@@ -1,0 +1,10 @@
+@inc mehk
+
+fn targets()
+{
+	p = mehk.Project("local/mehlease")
+	b = p.Binary("mehlease")
+	b.Source("main.meh")
+	p.Document("README.md")
+	mehk.AddProject(p)
+}
