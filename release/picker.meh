@@ -54,20 +54,21 @@ class TagPickerModel
 
 	fn RenderVersion() int64 { ret self.version }
 
+	// Update returns true to keep running, false to exit the TUI loop.
 	fn Update(msg:tui.UIMessage) bool
 	{
 		kind = msg.MessageKind()
 		if kind == tui.MessageQuit
 		{
 			self.cancelled = true
-			ret true
+			ret false
 		}
 		if kind == tui.MessageResize
 		{
 			self.version += 1
-			ret false
+			ret true
 		}
-		if kind != tui.MessageKey { ret false }
+		if kind != tui.MessageKey { ret true }
 
 		code = msg.InputCode()
 		text = msg.InputText()
@@ -75,7 +76,7 @@ class TagPickerModel
 		if code == tui.KeyCtrlC
 		{
 			self.cancelled = true
-			ret true
+			ret false
 		}
 		if code == tui.KeyEnter
 		{
@@ -83,28 +84,28 @@ class TagPickerModel
 			{
 				self.chosen = self.filtered[self.cursor].name
 				self.cancelled = false
-				ret true
+				ret false
 			}
-			ret false
+			ret true
 		}
 		if code == tui.KeyUp
 		{
 			if self.cursor > 0 { self.cursor -= 1 }
 			self.version += 1
-			ret false
+			ret true
 		}
 		if code == tui.KeyDown
 		{
 			if self.cursor + 1 < len(self.filtered) { self.cursor += 1 }
 			self.version += 1
-			ret false
+			ret true
 		}
 		if code == tui.KeyPageUp
 		{
 			self.cursor -= 10
 			if self.cursor < 0 { self.cursor = 0 }
 			self.version += 1
-			ret false
+			ret true
 		}
 		if code == tui.KeyPageDown
 		{
@@ -112,19 +113,19 @@ class TagPickerModel
 			if self.cursor >= len(self.filtered) { self.cursor = len(self.filtered) - 1 }
 			if self.cursor < 0 { self.cursor = 0 }
 			self.version += 1
-			ret false
+			ret true
 		}
 		if code == tui.KeyHome
 		{
 			self.cursor = 0
 			self.version += 1
-			ret false
+			ret true
 		}
 		if code == tui.KeyEnd
 		{
 			if len(self.filtered) > 0 { self.cursor = len(self.filtered) - 1 }
 			self.version += 1
-			ret false
+			ret true
 		}
 
 		if self.filtering
@@ -138,7 +139,7 @@ class TagPickerModel
 				}
 				self.filtering = false
 				self.version += 1
-				ret false
+				ret true
 			}
 			if code == tui.KeyBackspace
 			{
@@ -147,66 +148,66 @@ class TagPickerModel
 					self.query = strings.Substring(self.query, 0, len(self.query) - 1)
 					self.applyFilter()
 				}
-				ret false
+				ret true
 			}
 			if text != "" and !msg.Ctrl and !msg.Alt
 			{
 				self.query = self.query + text
 				self.applyFilter()
 			}
-			ret false
+			ret true
 		}
 
 		// Navigation mode
 		if code == tui.KeyEscape or text == "q"
 		{
 			self.cancelled = true
-			ret true
+			ret false
 		}
 		if text == "j"
 		{
 			if self.cursor + 1 < len(self.filtered) { self.cursor += 1 }
 			self.version += 1
-			ret false
+			ret true
 		}
 		if text == "k"
 		{
 			if self.cursor > 0 { self.cursor -= 1 }
 			self.version += 1
-			ret false
+			ret true
 		}
 		if text == "/"
 		{
 			self.filtering = true
 			self.version += 1
-			ret false
+			ret true
 		}
 		if code == tui.KeyBackspace and len(self.query) > 0
 		{
 			self.query = strings.Substring(self.query, 0, len(self.query) - 1)
 			self.applyFilter()
-			ret false
+			ret true
 		}
 		if text != "" and !msg.Ctrl and !msg.Alt and text != "g" and text != "G"
 		{
 			self.filtering = true
 			self.query = self.query + text
 			self.applyFilter()
-			ret false
+			ret true
 		}
 		if text == "g"
 		{
 			self.cursor = 0
 			self.version += 1
-			ret false
+			ret true
 		}
 		if text == "G"
 		{
 			if len(self.filtered) > 0 { self.cursor = len(self.filtered) - 1 }
 			self.version += 1
-			ret false
+			ret true
 		}
-		ret false
+		ret true
 	}
 
 	fn View(screen:tui.Screen)

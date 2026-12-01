@@ -133,7 +133,7 @@ class Program
 }
 
 // Run takes responsibility for restoring the terminal on every exit path.
-fn tickLoop(ticks:chan[UIMessage], pulses:chan[int64], stop:chan[bool], done:chan[bool])
+fn tickLoop(ticks:chan[int64], pulses:chan[int64], stop:chan[bool], done:chan[bool])
 {
 	defer { done <- true }
 	stopSignal:bool
@@ -147,7 +147,7 @@ fn tickLoop(ticks:chan[UIMessage], pulses:chan[int64], stop:chan[bool], done:cha
 		}
 		select
 		{
-			case ticks <- NewTick(now()): { }
+			case ticks <- now(): { }
 			case stopSignal = <-stop: { ret }
 		}
 		select
@@ -180,12 +180,8 @@ fn programRun(p:Program) error
 	if e != nil { ret error("tui: cannot initialise terminal: " + e.str()) }
 	p.dimensions()
 	_ = p.Model.Update(NewResize(p.Columns, p.Rows))
-	message:UIMessage
-	box:MessageBox
-	tick:UIMessage
-	inbox = p.Inbox
 	decoder = NewDecoder()
-	ticks = new(chan[UIMessage], 4)
+	ticks = new(chan[int64], 4)
 	stopTicker = new(chan[bool], 1)
 	tickerDone = new(chan[bool], 1)
 	ticker = co tickLoop(ticks, p.Pulses, stopTicker, tickerDone)
@@ -218,26 +214,14 @@ fn programRun(p:Program) error
 			}
 			renderedVersion = version
 		}
-		select
+		tickAt:int64 = <-ticks
+		if !p.Model.Update(NewTick(tickAt)) { running = false }
+		oldColumns = p.Columns
+		oldRows = p.Rows
+		p.dimensions()
+		if oldColumns != p.Columns or oldRows != p.Rows
 		{
-			case box = <-inbox:
-			{
-				if box == nil { continue }
-				message = box.Value
-				if message == nil { continue }
-				if !p.Model.Update(message) { running = false }
-			}
-			case tick = <-ticks:
-			{
-				if !p.Model.Update(tick) { running = false }
-				oldColumns = p.Columns
-				oldRows = p.Rows
-				p.dimensions()
-				if oldColumns != p.Columns or oldRows != p.Rows
-				{
-					if !p.Model.Update(NewResize(p.Columns, p.Rows)) { running = false }
-				}
-			}
+			if !p.Model.Update(NewResize(p.Columns, p.Rows)) { running = false }
 		}
 	}
 	ret e

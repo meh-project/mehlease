@@ -1,5 +1,6 @@
 /mehlease
 /.mehlease.meh-owner
+/dist/
 /*.tar.gz
 /*.zip
 /*.pkg
