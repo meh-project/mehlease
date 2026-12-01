@@ -63,6 +63,11 @@ fn githubRequest(method:string, url:string, token:string, contentType:string, bo
 	if body != ""
 	{
 		req.body = body
+		req.SetHeader("Content-Length", IntStr(len(body)))
+	}
+	else if method == "POST" or method == "PATCH"
+	{
+		req.SetHeader("Content-Length", "0")
 	}
 	resp, e = http.Do(req)
 	if e != nil { ret nil, e }
