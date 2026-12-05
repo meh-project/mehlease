@@ -113,3 +113,101 @@ fn testAssetMatches(t:test.Tester)
 	rDiffHash.digest = "sha256:9999"
 	t.expect(!AssetMatches(rDiffHash, local), "different digest fails")
 }
+
+fn testPrepareChecksumsNoWrite(t:test.Tester)
+{
+	tmpRoot = "/tmp/mehlease_test_prepare_cs"
+	_ = os.Mkdirall(tmpRoot, 0o755)
+	f1 = os.PathJoin(tmpRoot, "mehlease-v0.82.0-darwin-arm64.tar.gz")
+	_ = os.Writefile(f1, "payload")
+
+	scan, se = ScanDist(tmpRoot, "v0.82.0")
+	t.expect(se == nil and len(scan.matched) == 1, "ScanDist finds artifact")
+
+	cs, content, pe = PrepareChecksums(tmpRoot, "v0.82.0", scan.matched)
+	t.expect(pe == nil and cs != nil, "PrepareChecksums succeeds")
+	t.expect(cs.uploadName == "checksums.txt", "checksums uploadName")
+	t.expect(cs.sha256 != "" and cs.size == int64(len(content)), "checksums sha256 and size populated")
+	t.expect(strings.Contains(content, "mehlease-v0.82.0-darwin-arm64.tar.gz"), "checksums content includes artifact")
+
+	_, stErr = os.Lstat(cs.absPath)
+	t.expect(stErr != nil, "PrepareChecksums does not write file to disk")
+
+	we = WriteChecksums(cs, content)
+	t.expect(we == nil, "WriteChecksums writes file")
+	body, re = os.Readfile(cs.absPath)
+	t.expect(re == nil and body == content, "written checksums file matches prepared content")
+
+	_ = os.Remove(f1)
+	_ = os.Remove(cs.absPath)
+	_ = os.RemoveDir(tmpRoot)
+}
+
+fn testDistDuplicateBasenameCollision(t:test.Tester)
+{
+	tmpRoot = "/tmp/mehlease_test_dup_dist"
+	dirA = os.PathJoin(tmpRoot, "a")
+	dirB = os.PathJoin(tmpRoot, "b")
+	_ = os.Mkdirall(dirA, 0o755)
+	_ = os.Mkdirall(dirB, 0o755)
+	fA = os.PathJoin(dirA, "mehlease-v0.82.0.tar.gz")
+	fB = os.PathJoin(dirB, "mehlease-v0.82.0.tar.gz")
+	_ = os.Writefile(fA, "aaa")
+	_ = os.Writefile(fB, "bbb")
+
+	_, se = ScanDist(tmpRoot, "v0.82.0")
+	t.expect(se != nil and strings.Contains(se.str(), "duplicate artifact basename"), "ScanDist fails on duplicate basename")
+
+	_ = os.Remove(fA)
+	_ = os.Remove(fB)
+	_ = os.RemoveDir(dirA)
+	_ = os.RemoveDir(dirB)
+	_ = os.RemoveDir(tmpRoot)
+}
+
+fn testDistSymlinksIgnored(t:test.Tester)
+{
+	tmpRoot = "/tmp/mehlease_test_symlink_dist"
+	_ = os.Mkdirall(tmpRoot, 0o755)
+	f1 = os.PathJoin(tmpRoot, "mehlease-v0.82.0-darwin-arm64.tar.gz")
+	_ = os.Writefile(f1, "real-file")
+
+	loopLink = os.PathJoin(tmpRoot, "loop")
+	brokenLink = os.PathJoin(tmpRoot, "mehlease-v0.82.0-broken.tar.gz")
+	_ = os.Remove(loopLink)
+	_ = os.Remove(brokenLink)
+
+	lnLoop = ["ln", "-s", tmpRoot, loopLink]
+	_, eLoop = RunCmd(".", lnLoop)
+	t.expect(eLoop == nil, "create directory symlink loop")
+
+	lnBroken = ["ln", "-s", "/tmp/mehlease_nonexistent_target_xyz", brokenLink]
+	_, eBroken = RunCmd(".", lnBroken)
+	t.expect(eBroken == nil, "create broken symlink")
+
+	scan, se = ScanDist(tmpRoot, "v0.82.0")
+	t.expect(se == nil, "ScanDist ignores symlink loop and broken symlink")
+	t.expect(len(scan.matched) == 1, "only real file matched")
+
+	_ = os.Remove(f1)
+	_ = os.Remove(loopLink)
+	_ = os.Remove(brokenLink)
+	_ = os.RemoveDir(tmpRoot)
+}
+
+fn testNonSemverTagOrdering(t:test.Tester)
+{
+	t2025 = new TagInfo("release-2025", "1111111")
+	t2025.date = 100
+	t2026 = new TagInfo("release-2026", "2222222")
+	t2026.date = 100
+	t.expect(tagBefore(t2026, t2025), "release-2026 sorts ahead of release-2025 when dates tie")
+	t.expect(!tagBefore(t2025, t2026), "release-2025 does not sort ahead of release-2026")
+
+	tOlder = new TagInfo("z-old", "3333333")
+	tOlder.date = 100
+	tNewer = new TagInfo("a-new", "4444444")
+	tNewer.date = 200
+	t.expect(tagBefore(tNewer, tOlder), "newer non-semver tagger date sorts first")
+	t.expect(!tagBefore(tOlder, tNewer), "older non-semver tagger date sorts after")
+}

@@ -29,6 +29,7 @@ class TagInfo
 	name:string
 	shortHash:string
 	status:string
+	date:uint64
 	ver:Semver
 
 	fn init(name:string, shortHash:string)
@@ -36,6 +37,7 @@ class TagInfo
 		self.name = name
 		self.shortHash = shortHash
 		self.status = "-"
+		self.date = 0
 		self.ver = ParseSemver(name)
 	}
 }
@@ -77,8 +79,10 @@ fn RunCmd(cwd:string, argvList:[]string) string, error
 		ret "", se
 	}
 
+	errCh = new(chan[string], 1)
+	_ = co readFdToChan(rErr, errCh)
 	outStr = readAllFd(rOut)
-	errStr = readAllFd(rErr)
+	errStr:string = <-errCh
 	_ = os.Close(rOut)
 	_ = os.Close(rErr)
 
@@ -114,6 +118,11 @@ fn IntStr(n:int64) string
 		out[i] = rev[len(rev) - 1 - i]
 	}
 	ret str(out, 0, len(out))
+}
+
+fn readFdToChan(fd:int64, ch:chan[string])
+{
+	ch <- readAllFd(fd)
 }
 
 fn readAllFd(fd:int64) string
@@ -300,10 +309,13 @@ fn ListTags(repoPath:string) []TagInfo, error
 	tags = new([]TagInfo)
 	for entry = entries
 	{
-		append(tags, new TagInfo(entry.name, entry.shortID))
+		ti = new TagInfo(entry.name, entry.shortID)
+		ti.date = entry.date
+		append(tags, ti)
 	}
 
-	// Insertion sort descending: valid semver first (by CompareSemver), then non-semver.
+	// Insertion sort descending: valid semver first (by CompareSemver), then
+	// non-semver by tagger date descending, then gitmeh.CompareVersions descending.
 	for i = 1; i < len(tags); i += 1
 	{
 		cur = tags[i]
@@ -328,7 +340,10 @@ fn tagBefore(a:TagInfo, b:TagInfo) bool
 	}
 	if a.ver.valid { ret true }
 	if b.ver.valid { ret false }
-	ret false
+	if a.date != b.date { ret a.date > b.date }
+	vCmp = gitmeh.CompareVersions(a.name, b.name, new([]string))
+	if vCmp != 0 { ret vCmp > 0 }
+	ret a.name > b.name
 }
 
 // LatestTag returns the newest semver tag in repoPath.

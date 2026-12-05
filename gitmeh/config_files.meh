@@ -136,8 +136,11 @@ class configFiles
 		if set { e = self.file(global,0,false); if e != nil { ret e } }
 		else
 		{
-			home, _ = os.Getenv("HOME"); xdg, set = os.Getenv("XDG_CONFIG_HOME"); if !set or xdg == "" { xdg = os.PathJoin(home,".config") }
-			e = self.file(os.PathJoin(xdg,"git/config"),0,false); if e != nil { ret e }
+			home, _ = os.Getenv("HOME")
+			if home == "" { home, _ = os.Getenv("USERPROFILE") }
+			xdg, set = os.Getenv("XDG_CONFIG_HOME")
+			if (!set or xdg == "") and home != "" { xdg = os.PathJoin(home,".config") }
+			if xdg != "" { e = self.file(os.PathJoin(xdg,"git/config"),0,false); if e != nil { ret e } }
 			if home != "" { e = self.file(os.PathJoin(home,".gitconfig"),0,false); if e != nil { ret e } }
 		}
 		e = self.file(os.PathJoin(self.repository.commonDir,"config"),0,false); if e != nil { ret e }

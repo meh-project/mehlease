@@ -13,7 +13,11 @@ fn metadataExists(path:string) bool, error
 {
 	_, e = os.Lstat(path)
 	if e == nil { ret true,nil }
-	if e.str() == "errno 2" { ret false,nil }
+	msg = e.str()
+	if msg == "errno 2" or msg == "errno 20" or strings.HasSuffix(msg,"failed, error 2") or strings.HasSuffix(msg,"failed, error 3")
+	{
+		ret false,nil
+	}
 	ret false,e
 }
 

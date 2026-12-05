@@ -15,6 +15,7 @@ class Config
 	prerelease:bool
 	prereleaseSet:bool
 	title:string
+	titleSet:bool
 	notes:string
 	notesFile:string
 	generateNotes:bool
@@ -34,6 +35,7 @@ class Config
 		self.prerelease = false
 		self.prereleaseSet = false
 		self.title = ""
+		self.titleSet = false
 		self.notes = ""
 		self.notesFile = ""
 		self.generateNotes = false
@@ -103,6 +105,7 @@ fn ParseConfig(opt:args.ArgParser, posArgs:[]string) Config, error
 		cfg.prereleaseSet = true
 	}
 	cfg.title = opt.getStr("title")
+	if cfg.title != "" { cfg.titleSet = true }
 	cfg.notes = opt.getStr("notes")
 	cfg.notesFile = opt.getStr("notes-file")
 	cfg.generateNotes = opt.getBool("generate-notes")

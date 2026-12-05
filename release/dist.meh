@@ -147,12 +147,13 @@ fn ScanDist(distDir:string, tag:string) DistScanResult, error
 		ret new DistScanResult, error("dist directory not found: " + distDir)
 	}
 	res = new DistScanResult
-	e = walkDist(distDir, "", tag, res)
+	seen = new(map[string]string)
+	e = walkDist(distDir, "", tag, res, seen)
 	if e != nil { ret res, e }
 	ret res, nil
 }
 
-fn walkDist(baseDir:string, relPrefix:string, tag:string, res:DistScanResult) error
+fn walkDist(baseDir:string, relPrefix:string, tag:string, res:DistScanResult, seen:map[string]string) error
 {
 	dirPath = baseDir
 	if relPrefix != "" { dirPath = os.PathJoin(baseDir, relPrefix) }
@@ -173,11 +174,20 @@ fn walkDist(baseDir:string, relPrefix:string, tag:string, res:DistScanResult) er
 			continue
 		}
 
-		info, se = os.StatInfo(fullPath)
-		if se != nil { ret error("stat " + fullPath + ": " + se.str()) }
+		info, se = os.Lstat(fullPath)
+		if se != nil
+		{
+			append(res.ignored, rel)
+			continue
+		}
+		if info.IsSymlink()
+		{
+			append(res.ignored, rel)
+			continue
+		}
 		if info.IsDir()
 		{
-			we = walkDist(baseDir, rel, tag, res)
+			we = walkDist(baseDir, rel, tag, res, seen)
 			if we != nil { ret we }
 			continue
 		}
@@ -190,6 +200,12 @@ fn walkDist(baseDir:string, relPrefix:string, tag:string, res:DistScanResult) er
 		}
 		if MatchesTag(name, tag)
 		{
+			prev, exists = seen[name]
+			if exists
+			{
+				ret error("duplicate artifact basename '" + name + "' in '" + prev + "' and '" + rel + "'")
+			}
+			seen[name] = rel
 			append(res.matched, new DistFile(fullPath, rel, name, info.Size))
 		}
 		else
@@ -222,11 +238,10 @@ fn hexEncode(data:[]byte) string
 	ret str(out, 0, len(out))
 }
 
-// GenerateChecksums computes SHA-256 for each matched file, writes
-// <distDir>/checksums-<tag>.txt, and returns a DistFile that uploads as checksums.txt.
-fn GenerateChecksums(distDir:string, tag:string, files:[]DistFile) DistFile, error
+// PrepareChecksums computes SHA-256 for each matched file and prepares the
+// checksums-<tag>.txt metadata and content in memory without writing to disk.
+fn PrepareChecksums(distDir:string, tag:string, files:[]DistFile) DistFile, string, error
 {
-	// Sort a copy of indices by uploadName for stable output
 	ordered = new([]DistFile)
 	for f = files { append(ordered, f) }
 	for i = 1; i < len(ordered); i += 1
@@ -247,7 +262,7 @@ fn GenerateChecksums(distDir:string, tag:string, files:[]DistFile) DistFile, err
 		if f.sha256 == ""
 		{
 			h, he = Sha256File(f.absPath)
-			if he != nil { ret nil, error("sha256 " + f.relPath + ": " + he.str()) }
+			if he != nil { ret nil, "", error("sha256 " + f.relPath + ": " + he.str()) }
 			f.sha256 = h
 		}
 		content = content + f.sha256 + "  " + f.uploadName + "\n"
@@ -255,11 +270,27 @@ fn GenerateChecksums(distDir:string, tag:string, files:[]DistFile) DistFile, err
 
 	csName = "checksums-" + tag + ".txt"
 	csPath = os.PathJoin(distDir, csName)
-	we = os.Writefile(csPath, content)
-	if we != nil { ret nil, error("write " + csPath + ": " + we.str()) }
-
 	df = new DistFile(csPath, csName, "checksums.txt", len(content))
 	df.sha256 = hexEncode(crypto.SHA256(strbytes(content)))
+	ret df, content, nil
+}
+
+// WriteChecksums persists the prepared checksums file to disk.
+fn WriteChecksums(cs:DistFile, content:string) error
+{
+	we = os.Writefile(cs.absPath, content)
+	if we != nil { ret error("write " + cs.absPath + ": " + we.str()) }
+	ret nil
+}
+
+// GenerateChecksums computes SHA-256 for each matched file, writes
+// <distDir>/checksums-<tag>.txt, and returns a DistFile that uploads as checksums.txt.
+fn GenerateChecksums(distDir:string, tag:string, files:[]DistFile) DistFile, error
+{
+	df, content, pe = PrepareChecksums(distDir, tag, files)
+	if pe != nil { ret nil, pe }
+	we = WriteChecksums(df, content)
+	if we != nil { ret nil, we }
 	ret df, nil
 }
 

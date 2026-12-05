@@ -30,7 +30,14 @@ class Repository
 	cachedBytes:int64
 	fn init()
 	{
-		self.configPrefix = "/"; self.hashBytes = 20; self.refStorage = "files"; self.objectDirs = new([]string)
+		self.configPrefix = "/"
+		if build.OS() == "windows"
+		{
+			drive, ok = os.Getenv("SystemDrive")
+			if ok and drive != "" { self.configPrefix = drive + "\\" }
+			else { self.configPrefix = "C:\\" }
+		}
+		self.hashBytes = 20; self.refStorage = "files"; self.objectDirs = new([]string)
 		self.packs = new([]packIndex); self.objects = new(map[string]Object)
 	}
 }

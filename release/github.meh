@@ -142,21 +142,37 @@ fn ListReleases(repo:string, token:string) []Release, error
 	ret out, nil
 }
 
-// FindReleaseByTag finds an existing release (draft or published) matching tag,
-// paginating through releases and returning as soon as a match is found.
+// FindReleaseByTag finds an existing release (draft or published) matching tag.
+// It tries GET /releases/tags/{tag} first (1 request for published releases),
+// falling back to paginated ListReleases on 404 (since drafts are hidden from
+// the tag endpoint).
 fn FindReleaseByTag(repo:string, tag:string, token:string) Release, bool, error
 {
+	tagUrl = "https://api.github.com/repos/" + repo + "/releases/tags/" + urlEncodeQuery(tag)
+	resp, e = githubRequest("GET", tagUrl, token, "", "")
+	if e != nil { ret nil, false, e }
+	if resp.status >= 200 and resp.status < 300
+	{
+		parsed, pe = json.Parse(resp.body)
+		if pe != nil { ret nil, false, error("parse release JSON: " + pe.str()) }
+		ret parseRelease(parsed), true, nil
+	}
+	if resp.status != 404
+	{
+		ret nil, false, formatGitHubError("get release by tag", resp)
+	}
+
 	for page = 1; page <= 100; page += 1
 	{
 		url = "https://api.github.com/repos/" + repo + "/releases?per_page=100&page=" + IntStr(page)
-		resp, e = githubRequest("GET", url, token, "", "")
-		if e != nil { ret nil, false, e }
-		if resp.status < 200 or resp.status >= 300
+		pResp, pe1 = githubRequest("GET", url, token, "", "")
+		if pe1 != nil { ret nil, false, pe1 }
+		if pResp.status < 200 or pResp.status >= 300
 		{
-			ret nil, false, formatGitHubError("list releases", resp)
+			ret nil, false, formatGitHubError("list releases", pResp)
 		}
-		arr, pe = json.Parse(resp.body)
-		if pe != nil { ret nil, false, error("parse releases JSON: " + pe.str()) }
+		arr, pe2 = json.Parse(pResp.body)
+		if pe2 != nil { ret nil, false, error("parse releases JSON: " + pe2.str()) }
 		if !arr.IsArray() or arr.Len() == 0 { break }
 		for i = 0; i < arr.Len(); i += 1
 		{
