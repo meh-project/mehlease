@@ -1,0 +1,10 @@
+@mod gitmeh
+
+extend class extractOps
+{
+	fn validateDiskLink(root:int64, name:string, target:string) error
+	{
+		_ = root; _ = name; _ = target
+		ret metadataError("safe snapshot extraction is unsupported on this platform")
+	}
+}

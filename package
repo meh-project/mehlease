@@ -2,7 +2,7 @@
 set -euo pipefail
 
 bin=mehlease
-platforms="darwin/arm64 darwin/x86_64 linux/x86_64 linux/arm64 freebsd/x86_64 freebsd/arm64"
+platforms="darwin/arm64 darwin/x86_64 linux/x86_64 linux/arm64 freebsd/x86_64 freebsd/arm64 windows/amd64"
 plan=$(mehc plan --json)
 version=$(printf '%s\n' "$plan" | sed -n 's/.*"version":"\([^"]*\)".*/\1/p')
 if [ -z "$version" ]; then
@@ -14,14 +14,23 @@ version="${version#v}"
 mkdir -p dist
 for p in ${platforms}; do
 	name="${p//\//-}"
-	archive="dist/${bin}-${version}-${name}.tgz"
 	stage="dist/${bin}-${version}-${name}"
 	rm -rf "$stage"
 	mkdir -p "$stage"
 	echo "Building ${bin} ${version} for ${p}..."
-	mehc build -T "$p" --static-runtime --static-stdlib -o "${stage}/${bin}" -O size
-	cp README.md "$stage/"
-	tar zcpPf "$archive" -C "$stage" "${bin}" README.md
+	if [[ "$p" == windows/* ]]; then
+		exe="${bin}.exe"
+		archive="dist/${bin}-${version}-${name}.zip"
+		mehc build -T "$p" --static-runtime --static-stdlib -o "${stage}/${exe}" -O size
+		cp README.md "$stage/"
+		rm -f "$archive"
+		(cd "$stage" && zip -q "../${bin}-${version}-${name}.zip" "${exe}" README.md)
+	else
+		archive="dist/${bin}-${version}-${name}.tgz"
+		mehc build -T "$p" --static-runtime --static-stdlib -o "${stage}/${bin}" -O size
+		cp README.md "$stage/"
+		tar zcpPf "$archive" -C "$stage" "${bin}" README.md
+	fi
 	rm -rf "$stage"
 done
-ls -lh dist/${bin}-${version}-*.tgz
+ls -lh dist/${bin}-${version}-*.tgz dist/${bin}-${version}-*.zip

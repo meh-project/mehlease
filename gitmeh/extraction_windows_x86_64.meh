@@ -1,0 +1,66 @@
+@mod gitmeh
+
+fn cleanupError(original:error, cleanup:error) error
+{
+	if cleanup == nil { ret original }; if original == nil { ret cleanup }
+	ret metadataError(original.str()+"; cleanup: "+cleanup.str())
+}
+
+class extractOps
+{
+	fn openDirectory(parent:int64, name:string) int64, error
+	{
+		_ = parent; _ = name
+		ret -1,metadataError("safe snapshot extraction is unsupported on this platform")
+	}
+	fn chmod(fd:int64, mode:int64) error
+	{
+		_ = fd; _ = mode
+		ret metadataError("safe snapshot extraction is unsupported on this platform")
+	}
+	fn mkdir(parent:int64, name:string) error
+	{
+		_ = parent; _ = name
+		ret metadataError("safe snapshot extraction is unsupported on this platform")
+	}
+	fn remove(parent:int64, name:string, directory:bool) error
+	{
+		_ = parent; _ = name; _ = directory
+		ret metadataError("safe snapshot extraction is unsupported on this platform")
+	}
+	fn link(parent:int64, name:string, target:string) error
+	{
+		_ = parent; _ = name; _ = target
+		ret metadataError("safe snapshot extraction is unsupported on this platform")
+	}
+	fn file(parent:int64, name:string, data:[]byte, mode:int64) bool, error
+	{
+		_ = parent; _ = name; _ = data; _ = mode
+		ret false,metadataError("safe snapshot extraction is unsupported on this platform")
+	}
+	fn destination(path:string) int64, string, error
+	{
+		_ = path
+		ret -1,"",metadataError("safe snapshot extraction is unsupported on this platform")
+	}
+	fn openPathDirectory(root:int64, path:string) int64, error
+	{
+		_ = root; _ = path
+		ret -1,metadataError("safe snapshot extraction is unsupported on this platform")
+	}
+	fn parent(root:int64, path:string) int64, string, error
+	{
+		_ = root; _ = path
+		ret -1,"",metadataError("safe snapshot extraction is unsupported on this platform")
+	}
+	fn createDirectory(root:int64, path:string) bool, error
+	{
+		_ = root; _ = path
+		ret false,metadataError("safe snapshot extraction is unsupported on this platform")
+	}
+}
+
+fn extractionOps() extractOps, error
+{
+	ret nil,metadataError("safe snapshot extraction is unsupported on this platform")
+}
