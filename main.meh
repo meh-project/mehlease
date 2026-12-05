@@ -181,7 +181,7 @@ fn syncRelease(cfg:release.Config, matched:[]release.DistFile, checksumFile:rele
 	else
 	{
 		println("Found existing release #{} ({}) for {}.", rel.id, releaseKindLabel(rel.draft), cfg.tag)
-		needsUpdate = (rel.draft != cfg.draft) or (cfg.notes != "")
+		needsUpdate = (rel.draft != cfg.draft) or (rel.prerelease != cfg.prerelease) or (cfg.notes != "") or (cfg.title != "" and rel.name != cfg.title)
 		if needsUpdate
 		{
 			updated, ue = release.UpdateRelease(cfg.repo, rel.id, cfg.title, cfg.notes, cfg.draft, cfg.prerelease, cfg.token)
@@ -196,6 +196,12 @@ fn syncRelease(cfg:release.Config, matched:[]release.DistFile, checksumFile:rele
 
 	for f = toUpload
 	{
+		if f.sha256 == ""
+		{
+			h, he = release.Sha256File(f.absPath)
+			if he == nil { f.sha256 = h }
+		}
+
 		existing = findAssetByName(rel.assets, f.uploadName)
 		if existing != nil
 		{
@@ -213,11 +219,6 @@ fn syncRelease(cfg:release.Config, matched:[]release.DistFile, checksumFile:rele
 			}
 		}
 
-		if f.sha256 == ""
-		{
-			h, he = release.Sha256File(f.absPath)
-			if he == nil { f.sha256 = h }
-		}
 		println("  ^ uploading {} ({})...", f.uploadName, release.FormatBytes(f.size))
 		ue = release.UploadAsset(cfg.repo, rel.id, f.uploadName, f.absPath, cfg.token)
 		if ue != nil
