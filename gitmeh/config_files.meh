@@ -49,6 +49,18 @@ fn wildmatch(pattern:string, value:string, pathname:bool) bool
 	ret row[len(v)]
 }
 
+fn normalizePathSlashes(path:string) string
+{
+	if strings.IndexOf(path,"\\") < 0 { ret path }
+	raw = strbytes(path)
+	out = bytes(len(raw))
+	for i = 0; i < len(raw); i += 1
+	{
+		if raw[i] == 92 { out[i] = 47 } else { out[i] = raw[i] }
+	}
+	ret str(out,0,len(out))
+}
+
 class configFiles
 {
 	repository:Repository
@@ -78,11 +90,15 @@ class configFiles
 		fold = strings.HasPrefix(condition,"gitdir/i:") or strings.HasPrefix(condition,"worktree/i:")
 		if !fold and !worktree and !strings.HasPrefix(condition,"gitdir:") { ret false,nil }
 		start:int64 = 7; if worktree { start = 9 }; if fold { start += 2 }; pattern = condition[start:len(condition)]
+		if build.OS() == "windows" { pattern = normalizePathSlashes(pattern) }
 		if strings.HasPrefix(pattern,"./") { pattern = os.PathJoin(os.Dir(path),pattern[2:len(pattern)]) }
 		else if strings.HasPrefix(pattern,"~") { expanded, e = self.repository.configurationPath(pattern,os.Dir(path)); if e != nil { ret false,e }; pattern = expanded }
 		else if !os.IsAbs(pattern) { pattern = "**/"+pattern }
+		if build.OS() == "windows" { pattern = normalizePathSlashes(pattern) }
 		if strings.HasSuffix(pattern,"/") { pattern += "**" }
-		gitDir = self.repository.gitDir; if worktree { if self.repository.bare { ret false,nil }; gitDir = self.repository.root }; if fold { pattern = strings.ToLower(pattern); gitDir = strings.ToLower(gitDir) }
+		gitDir = self.repository.gitDir; if worktree { if self.repository.bare { ret false,nil }; gitDir = self.repository.root }
+		if build.OS() == "windows" { gitDir = normalizePathSlashes(gitDir) }
+		if fold { pattern = strings.ToLower(pattern); gitDir = strings.ToLower(gitDir) }
 		ret wildmatch(pattern,gitDir,true),nil
 	}
 	fn file(path:string, depth:int64, noRemote:bool) error

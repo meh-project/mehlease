@@ -124,7 +124,12 @@ extend class Repository
 			}
 			if os.Isdir(os.PathJoin(base,child))
 			{ e = self.collectLoose(base,child,refs,packed,directories,depth+1); if e != nil { ret e }; continue }
-			id, e = self.resolveRef(child,packed,new(map[string]bool),0); if e != nil { ret e }
+			id, e = self.resolveRef(child,packed,new(map[string]bool),0)
+			if e != nil
+			{
+				if strings.HasPrefix(e.str(),"gitmeh: reference not found: ") { continue }
+				ret e
+			}
 			refs[child] = new Reference(child,id)
 			if len(refs) > maxReferences { ret metadataError("reference count exceeds limit") }
 		}
@@ -164,10 +169,11 @@ extend class Repository
 			object, e = self.ReadObject(id); if e != nil { ret "","",e }
 			if len(expected) > 0 and object.kind != expected { ret "","",metadataError("tag target type mismatch") }
 			if object.kind != "tag" { ret id,object.kind,nil }
-			text = str(object.data,0,len(object.data)); end = strings.IndexOf(text,"\n\n")
-			if end < 0 { ret "","",metadataError("missing tag header terminator") }
+			text = str(object.data,0,len(object.data))
+			headers = tagHeaderBlock(text)
+			if len(headers) == 0 { ret "","",metadataError("missing tag headers") }
 			next = ""; kind = ""; hasObject = false; hasType = false
-			for line = strings.Split(text[0:end],"\n")
+			for line = strings.Split(headers,"\n")
 			{
 				if strings.HasPrefix(line,"object ") { if hasObject { ret "","",metadataError("duplicate tag target") }; next = line[7:len(line)]; hasObject = true }
 				if strings.HasPrefix(line,"type ") { if hasType { ret "","",metadataError("duplicate tag target type") }; kind = line[5:len(line)]; hasType = true }

@@ -19,29 +19,51 @@ class TagChoice
 	}
 }
 
+fn tagHeaderBlock(text:string) string
+{
+	end = strings.IndexOf(text,"\n\n")
+	if end >= 0 { ret text[0:end] }
+	ret strings.TrimSuffix(text,"\n")
+}
+
 fn tagTimestamp(line:string) uint64, error
 {
 	end = strings.LastIndexByte(line,byte(62))
 	if end < 0 { ret 0,metadataError("invalid tagger identity") }
 	parts = strings.Fields(line[end+1:len(line)])
 	if len(parts) != 2 or len(parts[0]) == 0 { ret 0,metadataError("invalid tagger timestamp") }
-	date:uint64 = 0
-	for b = strbytes(parts[0])
+	raw = strbytes(parts[0])
+	start:int64 = 0
+	negative = false
+	if raw[0] == 45
 	{
+		negative = true
+		start = 1
+		if len(raw) == 1 { ret 0,metadataError("invalid tagger timestamp") }
+	}
+	date:uint64 = 0
+	for i = start; i < len(raw); i += 1
+	{
+		b = raw[i]
 		if !versionDigit(b) { ret 0,metadataError("invalid tagger timestamp") }
 		digit = uint64(b-48)
-		if date > (uint64(0xffffffffffffffff)-digit)/10 { ret 0,metadataError("tagger timestamp overflow") }
-		date = date*10+digit
+		if !negative
+		{
+			if date > (uint64(0xffffffffffffffff)-digit)/10 { ret 0,metadataError("tagger timestamp overflow") }
+			date = date*10+digit
+		}
 	}
+	if negative { ret 0,nil }
 	ret date,nil
 }
 
 fn annotatedChoice(reference:string, data:[]byte) TagChoice, error
 {
-	text = str(data,0,len(data)); end = strings.IndexOf(text,"\n\n")
-	if end < 0 { ret nil,metadataError("missing tag header terminator") }
+	text = str(data,0,len(data))
+	headers = tagHeaderBlock(text)
+	if len(headers) == 0 { ret nil,metadataError("missing tag headers") }
 	name = ""; date:uint64 = 0; hasName = false; hasTagger = false
-	for line = strings.Split(text[0:end],"\n")
+	for line = strings.Split(headers,"\n")
 	{
 		if strings.HasPrefix(line,"tag ")
 		{

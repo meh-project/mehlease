@@ -1,0 +1,73 @@
+@mod gitmeh
+@inc compress/zlib
+@inc test
+
+fn testConfigBareBooleanComments(t:test.Tester)
+{
+	raw = strbytes("[core]\n\tbare # inline hash comment\n\tprune ; inline semicolon comment\n")
+	cfg, e = ParseConfig(raw)
+	t.expect(e == nil and cfg != nil, "ParseConfig accepts inline comments on bare booleans")
+	bare = cfg.Last("core.bare")
+	prune = cfg.Last("core.prune")
+	t.expect(bare != nil and !bare.hasValue, "bare parsed as bare boolean")
+	t.expect(prune != nil and !prune.hasValue, "prune parsed as bare boolean")
+}
+
+fn testApplyInsteadOf(t:test.Tester)
+{
+	raw = strbytes("[url \"git@github.com:\"]\n\tinsteadOf = gh:\n[url \"https://github.com/meh-project/\"]\n\tinsteadOf = gh:meh/\n")
+	cfg, e = ParseConfig(raw)
+	t.expect(e == nil, "ParseConfig succeeds for insteadOf")
+	t.expect(applyInsteadOf(cfg, "gh:orb/demo") == "git@github.com:orb/demo", "applies simple insteadOf")
+	t.expect(applyInsteadOf(cfg, "gh:meh/mehlease") == "https://github.com/meh-project/mehlease", "longest insteadOf prefix wins")
+	t.expect(applyInsteadOf(cfg, "https://example.com/a/b") == "https://example.com/a/b", "unmatched URL unchanged")
+}
+
+fn testAnnotatedTagWithoutBodyAndPre1970(t:test.Tester)
+{
+	noBody = strbytes("object 0123456789abcdef0123456789abcdef01234567\ntype commit\ntag v1.0.0\ntagger Test <t@example.com> 1700000000 +0000\n")
+	choice, e = annotatedChoice("refs/tags/v1.0.0", noBody)
+	t.expect(e == nil and choice != nil, "annotatedChoice accepts tag without message body")
+	t.expect(choice.name == "v1.0.0" and choice.date == 1700000000, "tag name and timestamp parsed")
+
+	ts, te = tagTimestamp("tagger Early <e@example.com> -86400 +0000")
+	t.expect(te == nil and ts == 0, "pre-1970 negative tagger timestamp accepted and clamped to 0")
+
+	_, badErr = tagTimestamp("tagger Bad <b@example.com> - +0000")
+	t.expect(badErr != nil, "lone minus timestamp rejected")
+}
+
+fn testNormalizePathSlashesAndMissingPathError(t:test.Tester)
+{
+	t.expect(normalizePathSlashes("C:\\Users\\dev\\repo\\.git") == "C:/Users/dev/repo/.git", "normalises Windows backslashes")
+	t.expect(normalizePathSlashes("/tmp/repo/.git") == "/tmp/repo/.git", "leaves POSIX slashes unchanged")
+	t.expect(isMissingPathError(error("errno 2")), "POSIX ENOENT")
+	t.expect(isMissingPathError(error("errno 20")), "POSIX ENOTDIR")
+	t.expect(isMissingPathError(error("Windows GetFileAttributesExW failed, error 2")), "Windows ERROR_FILE_NOT_FOUND")
+	t.expect(isMissingPathError(error("Windows GetFileAttributesExW failed, error 3")), "Windows ERROR_PATH_NOT_FOUND")
+	t.expect(!isMissingPathError(error("errno 13")), "EACCES is not missing path")
+}
+
+fn testPackIndexFindExtent(t:test.Tester)
+{
+	idx = new packIndex
+	append(idx.ordered, 12)
+	append(idx.ordered, 100)
+	append(idx.ordered, 250)
+
+	e1, ok1 = idx.findExtent(12, 500)
+	t.expect(ok1 and e1 == 100, "first object extent")
+	e2, ok2 = idx.findExtent(100, 500)
+	t.expect(ok2 and e2 == 250, "middle object extent")
+	e3, ok3 = idx.findExtent(250, 500)
+	t.expect(ok3 and e3 == 500, "last object extent uses pack limit")
+	_, ok4 = idx.findExtent(99, 500)
+	t.expect(!ok4, "unindexed offset rejected")
+}
+
+fn testZeroLengthZlibInflate(t:test.Tester)
+{
+	compressed = zlib.Deflate(bytes(0))
+	inflated, e = zlib.InflateLimit(compressed, 0)
+	t.expect(e == nil and len(inflated) == 0, "zlib.InflateLimit with limit 0 succeeds on empty payload")
+}

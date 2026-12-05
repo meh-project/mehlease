@@ -9,15 +9,18 @@ const maxDeltaDepth:int64 = 128
 
 fn metadataError(message:string) error { ret error("gitmeh: " + message) }
 
+fn isMissingPathError(e:error) bool
+{
+	if e == nil { ret false }
+	msg = e.str()
+	ret msg == "errno 2" or msg == "errno 20" or strings.HasSuffix(msg,"failed, error 2") or strings.HasSuffix(msg,"failed, error 3")
+}
+
 fn metadataExists(path:string) bool, error
 {
 	_, e = os.Lstat(path)
 	if e == nil { ret true,nil }
-	msg = e.str()
-	if msg == "errno 2" or msg == "errno 20" or strings.HasSuffix(msg,"failed, error 2") or strings.HasSuffix(msg,"failed, error 3")
-	{
-		ret false,nil
-	}
+	if isMissingPathError(e) { ret false,nil }
 	ret false,e
 }
 

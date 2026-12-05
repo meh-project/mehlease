@@ -116,6 +116,7 @@ class configReader
 		for configNameByte(self.peek()) { self.take() }
 		name = strings.ToLower(str(self.data,start,self.at-start)); self.spaces()
 		key = name; if len(section) > 0 { key = section+"."+name }
+		if self.peek() == 35 or self.peek() == 59 { self.comment() }
 		if self.peek() == 10 { self.take(); ret new ConfigEntry(key,"",false,line) }
 		if self.take() != 61 { self.fail("expected equals sign or bare boolean"); ret nil }
 		value = self.value(); if self.err != nil { ret nil }
