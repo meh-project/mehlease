@@ -64,6 +64,7 @@ class Screen
 	asciiGlyphs:[]string
 	CursorColumn:int64
 	CursorRow:int64
+	CursorVisible:bool
 	fn init(columns:int64, rows:int64)
 	{
 		self.Columns = columns
@@ -72,7 +73,8 @@ class Screen
 		self.asciiGlyphs = new([]string)
 		for i = 0; i < 128; i += 1 { append(self.asciiGlyphs, tuiAsciiGlyph(i)) }
 		self.CursorColumn = 1
- self.CursorRow = 1
+		self.CursorRow = 1
+		self.CursorVisible = false
 		style = DefaultStyle()
 		for i = 0; i < columns * rows; i += 1
 		{
@@ -104,15 +106,34 @@ class Screen
 		}
 		self.CursorColumn = 1
 		self.CursorRow = 1
+		self.CursorVisible = false
 	}
 	fn Set(column:int64, row:int64, glyph:string, width:int64, style:Style)
 	{
 		if !self.valid(column, row) { ret }
-		cell = self.Cells[self.index(column, row)]
+		idx = self.index(column, row)
+		existing = self.Cells[idx]
+		if existing.Width == 2 and self.valid(column + 1, row)
+		{
+			nextIdx = self.index(column + 1, row)
+			if self.Cells[nextIdx].Width == 0
+			{
+				self.Cells[nextIdx] = BlankCell(existing.Style)
+			}
+		}
+		else if existing.Width == 0 and width != 0 and self.valid(column - 1, row)
+		{
+			prevIdx = self.index(column - 1, row)
+			if self.Cells[prevIdx].Width == 2
+			{
+				self.Cells[prevIdx] = BlankCell(existing.Style)
+			}
+		}
+		cell = self.Cells[idx]
 		cell.Glyph = glyph
 		cell.Width = width
 		cell.Style = style
-		self.Cells[self.index(column, row)] = cell
+		self.Cells[idx] = cell
 	}
 	fn Fill(column:int64, row:int64, width:int64, height:int64, style:Style)
 	{
@@ -250,12 +271,12 @@ fn sameCell(a:Cell, b:Cell) bool { ret a.Glyph == b.Glyph and a.Width == b.Width
 // reused diff buffer, avoiding an intermediate string per style change.
 fn appendStyleSequence(output:[]byte, style:Style, colour:bool) []byte
 {
-	if !colour { ret output }
 	if style.Bold { output = appendDiffText(output, ansi.Bold) }
 	if style.Dim { output = appendDiffText(output, ansi.Dim) }
 	if style.Italic { output = appendDiffText(output, ansi.Italic) }
 	if style.Underline { output = appendDiffText(output, ansi.Underline) }
 	if style.Inverse { output = appendDiffText(output, ansi.Inverse) }
+	if !colour { ret output }
 	if style.Foreground >= 0 { sequence, _ = ansi.Foreground(style.Foreground)
 	output = appendDiffText(output, sequence) }
 	if style.Background >= 0 { sequence, _ = ansi.Background(style.Background)
@@ -279,6 +300,7 @@ fn DiffInto(previous:Screen, current:Screen, full:bool, colour:bool, output:[]by
 	{
 		bytesSetlen(rawAddr(output), 0)
 	}
+	output = appendDiffText(output, ansi.HideCursor)
 	if full
 	{
 		output = appendDiffText(output, ansi.ClearScreen)
@@ -319,8 +341,11 @@ fn DiffInto(previous:Screen, current:Screen, full:bool, colour:bool, output:[]by
 		}
 	}
 	output = appendDiffText(output, ansi.Reset)
-	output = appendDiffText(output, ansi.ShowCursor)
-	output = appendDiffText(output, ansi.CursorPosition(current.CursorRow, current.CursorColumn))
+	if current.CursorVisible
+	{
+		output = appendDiffText(output, ansi.ShowCursor)
+		output = appendDiffText(output, ansi.CursorPosition(current.CursorRow, current.CursorColumn))
+	}
 	ret output
 }
 

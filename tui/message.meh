@@ -119,10 +119,22 @@ interface Model
 	fn RenderVersion() int64
 }
 
-class MessageBox
+fn keyApplyModifiers(message:UIMessage, code:int64)
 {
-	Value:UIMessage
-	fn init(value:UIMessage) { self.Value = value }
+	message.Shift = code == KeyShiftEnter or code == KeyShiftLeft or code == KeyShiftRight or
+		code == KeyShiftUp or code == KeyShiftDown or code == KeyShiftHome or code == KeyShiftEnd or
+		code == KeyShiftAltLeft or code == KeyShiftAltRight or
+		code == KeyCtrlShiftZ or code == KeyCtrlShiftS or code == KeyCtrlShiftD or code == KeyCtrlShiftJ
+	message.Alt = code == KeyAltEnter or code == KeyAltLeft or code == KeyAltRight or
+		code == KeyAltUp or code == KeyAltDown or code == KeyAltBackspace or code == KeyAltDelete or
+		code == KeyShiftAltLeft or code == KeyShiftAltRight
+	message.Ctrl = code == KeyCtrlC or code == KeyCtrlD or code == KeyCtrlL or code == KeyCtrlT or
+		code == KeyCtrlQ or code == KeyCtrlS or code == KeyCtrlF or code == KeyCtrlR or
+		code == KeyCtrlG or code == KeyCtrlV or code == KeyCtrlX or code == KeyCtrlZ or
+		code == KeyCtrlY or code == KeyCtrlO or code == KeyCtrlP or code == KeyCtrlW or
+		code == KeyCtrlBackspace or code == KeyCtrlDelete or code == KeyCtrlPageUp or code == KeyCtrlPageDown or
+		code == KeyCtrlShiftZ or code == KeyCtrlShiftS or code == KeyCtrlShiftD or
+		code == KeyCtrlJ or code == KeyCtrlShiftJ
 }
 
 fn NewKey(code:int64, text:string) UIMessage
@@ -130,6 +142,18 @@ fn NewKey(code:int64, text:string) UIMessage
 	message = new UIMessage(MessageKey)
 	message.Code = code
 	message.Text = text
+	keyApplyModifiers(message, code)
+	ret message
+}
+
+fn NewKeyMod(code:int64, text:string, shift:bool, alt:bool, ctrl:bool) UIMessage
+{
+	message = new UIMessage(MessageKey)
+	message.Code = code
+	message.Text = text
+	message.Shift = shift
+	message.Alt = alt
+	message.Ctrl = ctrl
 	ret message
 }
 

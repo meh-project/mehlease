@@ -8,7 +8,8 @@
 class Program
 {
 	Model:Model
-	Inbox:chan[MessageBox]
+	inboxLock:mutex
+	inboxQueue:[]UIMessage
 	InputFd:int64
 	OutputFd:int64
 	Columns:int64
@@ -22,22 +23,24 @@ class Program
 	fn init(model:Model, inputFd:int64, outputFd:int64, pulses:chan[int64])
 	{
 		self.Model = model
-		self.Inbox = new(chan[MessageBox], 128)
+		self.inboxLock = new mutex
+		self.inboxQueue = new([]UIMessage)
 		self.InputFd = inputFd
 		self.OutputFd = outputFd
 		self.Columns = 80
 		self.Rows = 24
 		self.Pulses = pulses
 		noColourValue, noColour = os.Getenv("NO_COLOR")
-		self.colour = !noColour
+		self.colour = !(noColour and noColourValue != "")
 		self.fullRedraw = true
 		self.output = bytesReserve(4096)
 	}
-	fn Messages() chan[MessageBox] { ret self.Inbox }
 	fn Send(message:UIMessage)
 	{
-		inbox = self.Inbox
-		inbox <- new MessageBox(message)
+		if message == nil { ret }
+		self.inboxLock.lock()
+		append(self.inboxQueue, message)
+		self.inboxLock.unlock()
 	}
 	fn dimensions()
 	{
@@ -69,7 +72,12 @@ class Program
 	}
 	fn write(value:string) error
 	{
+		ret self.writeWithLimit(value, 2000)
+	}
+	fn writeWithLimit(value:string, maxWaitMs:int64) error
+	{
 		offset:int64 = 0
+		waited:int64 = 0
 		for offset < len(value)
 		{
 			written, e = os.WriteStr(self.OutputFd, strings.Substring(value, offset, len(value) - offset))
@@ -81,19 +89,27 @@ class Program
 				if wouldBlock
 				{
 					description = ""
+					if waited >= maxWaitMs { ret error("tui: terminal write timed out") }
 					sleep(1)
+					waited += 1
 					continue
 				}
 				ret error("tui: terminal write failed: " + description)
 			}
 			if written <= 0 { ret error("tui: terminal write made no progress") }
 			offset += written
+			waited = 0
 		}
 		ret nil
 	}
 	fn writeBytes(value:[]byte) error
 	{
+		ret self.writeBytesWithLimit(value, 2000)
+	}
+	fn writeBytesWithLimit(value:[]byte, maxWaitMs:int64) error
+	{
 		offset:int64 = 0
+		waited:int64 = 0
 		for offset < len(value)
 		{
 			written, e = os.Write(self.OutputFd, value[offset:len(value)])
@@ -105,13 +121,16 @@ class Program
 				if wouldBlock
 				{
 					description = ""
+					if waited >= maxWaitMs { ret error("tui: terminal write timed out") }
 					sleep(1)
+					waited += 1
 					continue
 				}
 				ret error("tui: terminal write failed: " + description)
 			}
 			if written <= 0 { ret error("tui: terminal write made no progress") }
 			offset += written
+			waited = 0
 		}
 		ret nil
 	}
@@ -158,24 +177,68 @@ fn tickLoop(ticks:chan[int64], pulses:chan[int64], stop:chan[bool], done:chan[bo
 	}
 }
 
+fn drainInbox(p:Program) bool
+{
+	p.inboxLock.lock()
+	pending = p.inboxQueue
+	if len(pending) > 0
+	{
+		p.inboxQueue = new([]UIMessage)
+	}
+	p.inboxLock.unlock()
+	for msg = pending
+	{
+		if msg != nil
+		{
+			if !p.Model.Update(msg) { ret false }
+		}
+	}
+	ret true
+}
+
 fn programRun(p:Program) error
 {
-	defer p.releaseFrames()
+	defer { p.releaseFrames() }
 	if !term.IsTerminal(p.InputFd) or !term.IsTerminal(p.OutputFd)
 	{
 		ret error("tui: stdin and stdout must be terminals")
 	}
+	signalQuit = new(chan[int64], 1)
+	sigGuard = watchTerminationSignals(signalQuit)
+	defer { sigGuard.Cancel() }
 	original, e = term.Get(p.InputFd)
 	if e != nil { ret error("tui: cannot save terminal state: " + e.str()) }
-	defer terminalCleanupError(term.Set(p.InputFd, original))
+	defer { terminalCleanupError(term.Set(p.InputFd, original)) }
 	raw, e = term.Raw(original)
 	if e != nil { ret error("tui: cannot prepare raw terminal state: " + e.str()) }
 	e = term.Set(p.InputFd, raw)
 	if e != nil { ret error("tui: cannot enter raw input mode: " + e.str()) }
-	e = os.SetNonBlocking(p.InputFd, true)
-	if e != nil { ret error("tui: cannot prepare non-blocking input: " + e.str()) }
-	defer terminalCleanupError(os.SetNonBlocking(p.InputFd, false))
-	defer terminalCleanupError(p.write(MouseProtocolDisable + ansi.MainScreen + ansi.NoBracketedPaste + KeyboardProtocolDisable + ansi.ShowCursor + ansi.Reset + "\n"))
+	outOriginal:term.State = nil
+	nonBlockingEnabled = false
+	if build.OS() == "windows"
+	{
+		savedOut, oe = term.Get(p.OutputFd)
+		if oe == nil
+		{
+			outVT, ve = term.Configure(savedOut, false, false, false, false, true)
+			if ve == nil
+			{
+				if term.Set(p.OutputFd, outVT) == nil
+				{
+					outOriginal = savedOut
+				}
+			}
+		}
+	}
+	else
+	{
+		e = os.SetNonBlocking(p.InputFd, true)
+		if e != nil { ret error("tui: cannot prepare non-blocking input: " + e.str()) }
+		nonBlockingEnabled = true
+	}
+	defer { if outOriginal != nil { terminalCleanupError(term.Set(p.OutputFd, outOriginal)) } }
+	defer { if nonBlockingEnabled { terminalCleanupError(os.SetNonBlocking(p.InputFd, false)) } }
+	defer { terminalCleanupError(p.writeWithLimit(KeyboardProtocolDisable + MouseProtocolDisable + ansi.NoBracketedPaste + ansi.MainScreen + ansi.ShowCursor + ansi.Reset + "\n", 250)) }
 	e = p.write(ansi.AlternateScreen + ansi.BracketedPaste + KeyboardProtocolEnable + MouseProtocolEnable + ansi.HideCursor + ansi.ClearScreen + ansi.CursorHome)
 	if e != nil { ret error("tui: cannot initialise terminal: " + e.str()) }
 	p.dimensions()
@@ -190,7 +253,24 @@ fn programRun(p:Program) error
 	running = true
 	for running
 	{
-		keys, inputError = pollKeys(p.InputFd, decoder)
+		sigReceived:int64 = 0
+		select
+		{
+			case sigReceived = <-signalQuit: { }
+			default: { }
+		}
+		if sigReceived != 0
+		{
+			_ = p.Model.Update(NewQuit("signal"))
+			running = false
+			break
+		}
+		if !drainInbox(p)
+		{
+			running = false
+			break
+		}
+		keys, inputEOF, inputError = pollKeys(p.InputFd, decoder)
 		if inputError != nil
 		{
 			e = inputError
@@ -198,9 +278,25 @@ fn programRun(p:Program) error
 			running = false
 			break
 		}
+		if inputEOF
+		{
+			_ = p.Model.Update(NewQuit("input closed"))
+			running = false
+			break
+		}
 		for key = keys
 		{
-			if !p.Model.Update(key) { running = false }
+			if !p.Model.Update(key)
+			{
+				running = false
+				break
+			}
+		}
+		if !running { break }
+		if !drainInbox(p)
+		{
+			running = false
+			break
 		}
 		version = p.Model.RenderVersion()
 		if p.fullRedraw or version != renderedVersion
@@ -214,14 +310,34 @@ fn programRun(p:Program) error
 			}
 			renderedVersion = version
 		}
-		tickAt:int64 = <-ticks
-		if !p.Model.Update(NewTick(tickAt)) { running = false }
+		tickAt:int64 = 0
+		sigReceived = 0
+		select
+		{
+			case sigReceived = <-signalQuit: { }
+			case tickAt = <-ticks: { }
+		}
+		if sigReceived != 0
+		{
+			_ = p.Model.Update(NewQuit("signal"))
+			running = false
+			break
+		}
+		if !p.Model.Update(NewTick(tickAt))
+		{
+			running = false
+			break
+		}
 		oldColumns = p.Columns
 		oldRows = p.Rows
 		p.dimensions()
 		if oldColumns != p.Columns or oldRows != p.Rows
 		{
-			if !p.Model.Update(NewResize(p.Columns, p.Rows)) { running = false }
+			if !p.Model.Update(NewResize(p.Columns, p.Rows))
+			{
+				running = false
+				break
+			}
 		}
 	}
 	ret e

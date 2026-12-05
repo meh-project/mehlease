@@ -4,14 +4,20 @@
 @inc runtime
 @inc strings
 
+const maxPasteBytes:int64 = 65536
+const escapeFlushTicks:int64 = 2
+
 class Decoder
 {
 	escape:bool
+	escapeIdleTicks:int64
 	sequenceBuffer:[]byte
 	sequenceLength:int64
 	utf8:string
 	paste:bool
-	pasteValue:string
+	pasteBuffer:[]byte
+	pasteTail:[]byte
+	pasteTruncated:bool
 	buffer:[]byte
 	byteBuffer:[]byte
 	empty:[]UIMessage
@@ -22,11 +28,14 @@ class Decoder
 	fn init()
 	{
 		self.escape = false
+		self.escapeIdleTicks = 0
 		self.sequenceBuffer = bytes(64)
 		self.sequenceLength = 0
 		self.utf8 = ""
 		self.paste = false
-		self.pasteValue = ""
+		self.pasteBuffer = bytesReserve(256)
+		self.pasteTail = bytesReserve(8)
+		self.pasteTruncated = false
 		self.buffer = bytes(64)
 		self.byteBuffer = bytes(1)
 		self.empty = new([]UIMessage)
@@ -42,22 +51,27 @@ class Decoder
 	fn reset()
 	{
 		self.escape = false
+		self.escapeIdleTicks = 0
 		self.sequenceLength = 0
 	}
-	fn sequenceText() string { ret str(self.sequenceBuffer, 0, self.sequenceLength) }
-	fn appendSequence(value:int64)
+	fn resetPaste()
 	{
-		if self.sequenceLength >= len(self.sequenceBuffer) { ret }
+		self.paste = false
+		self.pasteTruncated = false
+		self.pasteBuffer = self.pasteBuffer[0:0]
+		self.pasteTail = self.pasteTail[0:0]
+	}
+	fn sequenceText() string { ret str(self.sequenceBuffer, 0, self.sequenceLength) }
+	fn appendSequence(value:int64) bool
+	{
+		if self.sequenceLength >= len(self.sequenceBuffer) { ret false }
 		self.sequenceBuffer[self.sequenceLength] = inputByte(value)
 		self.sequenceLength = self.sequenceLength + 1
+		ret true
 	}
 	fn key(code:int64, text:string) UIMessage
 	{
-		if !self.reuseEvents
-		{
-			ret NewKey(code, text)
-		}
-		if self.messageIndex >= len(self.messagePool)
+		if !self.reuseEvents or self.messageIndex >= len(self.messagePool)
 		{
 			ret NewKey(code, text)
 		}
@@ -66,6 +80,23 @@ class Decoder
 		message.Kind = MessageKey
 		message.Code = code
 		message.Text = text
+		keyApplyModifiers(message, code)
+		ret message
+	}
+	fn keyMod(code:int64, text:string, shift:bool, alt:bool, ctrl:bool) UIMessage
+	{
+		if !self.reuseEvents or self.messageIndex >= len(self.messagePool)
+		{
+			ret NewKeyMod(code, text, shift, alt, ctrl)
+		}
+		message = self.messagePool[self.messageIndex]
+		self.messageIndex = self.messageIndex + 1
+		message.Kind = MessageKey
+		message.Code = code
+		message.Text = text
+		message.Shift = shift
+		message.Alt = alt
+		message.Ctrl = ctrl
 		ret message
 	}
 	fn Flush() []UIMessage
@@ -80,20 +111,35 @@ class Decoder
 		}
 		if self.escape
 		{
-			result, resultAllocated = appendDecoderResult(result, self.key(KeyEscape, ""), resultAllocated)
+			if self.sequenceLength == 0
+			{
+				result, resultAllocated = appendDecoderResult(result, self.key(KeyEscape, ""), resultAllocated)
+			}
 			self.reset()
 		}
 		ret result
 	}
+	fn FlushIdle(minTicks:int64) []UIMessage
+	{
+		if !self.escape { ret self.empty }
+		self.escapeIdleTicks += 1
+		if self.escapeIdleTicks < minTicks { ret self.empty }
+		ret self.Flush()
+	}
 	fn special(sequence:string) UIMessage
 	{
-		if sequence == "[200~" { self.paste = true; self.pasteValue = ""; ret nil }
-		if sequence == "[A" { ret self.key(KeyUp, "") }
-		if sequence == "[B" { ret self.key(KeyDown, "") }
-		if sequence == "[C" { ret self.key(KeyRight, "") }
-		if sequence == "[D" { ret self.key(KeyLeft, "") }
-		if sequence == "[H" or sequence == "[1~" { ret self.key(KeyHome, "") }
-		if sequence == "[F" or sequence == "[4~" { ret self.key(KeyEnd, "") }
+		if sequence == "[200~"
+		{
+			self.resetPaste()
+			self.paste = true
+			ret nil
+		}
+		if sequence == "[A" or sequence == "OA" { ret self.key(KeyUp, "") }
+		if sequence == "[B" or sequence == "OB" { ret self.key(KeyDown, "") }
+		if sequence == "[C" or sequence == "OC" { ret self.key(KeyRight, "") }
+		if sequence == "[D" or sequence == "OD" { ret self.key(KeyLeft, "") }
+		if sequence == "[H" or sequence == "[1~" or sequence == "OH" { ret self.key(KeyHome, "") }
+		if sequence == "[F" or sequence == "[4~" or sequence == "OF" { ret self.key(KeyEnd, "") }
 		if sequence == "[3~" { ret self.key(KeyDelete, "") }
 		if sequence == "[3;3~" { ret self.key(KeyAltDelete, "") }
 		if sequence == "[3;5~" { ret self.key(KeyCtrlDelete, "") }
@@ -178,6 +224,53 @@ class Decoder
 		if action == MouseDrag and button != MouseLeft and button != MouseMiddle and button != MouseRight { ret nil }
 		ret NewMouse(column - 1, row - 1, button, action, shift, alt, ctrl)
 	}
+	fn feedPaste(value:int64, result:[]UIMessage, resultAllocated:bool) []UIMessage, bool
+	{
+		b = inputByte(value)
+		if !self.pasteTruncated
+		{
+			if len(self.pasteBuffer) < maxPasteBytes + 6
+			{
+				append(self.pasteBuffer, b)
+			}
+			else
+			{
+				self.pasteTruncated = true
+				self.pasteBuffer = self.pasteBuffer[0:maxPasteBytes]
+			}
+		}
+		if len(self.pasteTail) < 6
+		{
+			append(self.pasteTail, b)
+		}
+		else
+		{
+			for i = 0; i < 5; i += 1
+			{
+				self.pasteTail[i] = self.pasteTail[i + 1]
+			}
+			self.pasteTail[5] = b
+		}
+		if pasteEndMarker(self.pasteTail)
+		{
+			pastedLen = len(self.pasteBuffer)
+			if !self.pasteTruncated and pastedLen >= 6
+			{
+				pastedLen -= 6
+			}
+			pasted = ""
+			if pastedLen > 0
+			{
+				pasted = str(self.pasteBuffer, 0, pastedLen)
+			}
+			self.resetPaste()
+			if len(pasted) > 0
+			{
+				result, resultAllocated = appendDecoderResult(result, self.key(KeyNone, pasted), resultAllocated)
+			}
+		}
+		ret result, resultAllocated
+	}
 	fn Feed(value:int64) []UIMessage
 	{
 		result = self.empty
@@ -187,62 +280,91 @@ class Decoder
 			result = self.events
 			resultAllocated = true
 		}
+		self.escapeIdleTicks = 0
 		if self.paste
 		{
-			self.byteBuffer[0] = inputByte(value)
-			self.pasteValue = self.pasteValue + str(self.byteBuffer, 0, 1)
-			if strings.HasSuffix(self.pasteValue, "\e[201~")
-			{
-				pasted = strings.Substring(self.pasteValue, 0, len(self.pasteValue) - 6)
-				self.paste = false
-				self.pasteValue = ""
-				if len(pasted) > 0 { result, resultAllocated = appendDecoderResult(result, self.key(KeyNone, pasted), resultAllocated) }
-			}
+			result, resultAllocated = self.feedPaste(value, result, resultAllocated)
 			ret result
 		}
 		if self.escape
 		{
+			// SGR mouse sequence: \e[<...M or \e[<...m
 			if self.sequenceLength >= 2 and self.sequenceBuffer[0] == 91 and self.sequenceBuffer[1] == 60
 			{
-				self.appendSequence(value)
+				if !self.appendSequence(value) { self.reset(); ret result }
 				if value == 77 or value == 109
 				{
 					mouse = self.mouse(self.sequenceText(), value == 109)
 					self.reset()
 					result, resultAllocated = appendDecoderResult(result, mouse, resultAllocated)
 				}
-				else if self.sequenceLength > 64 { self.reset() }
 				ret result
 			}
-			if value == 8 or value == 127
+			// SS3 sequence: \eO<final>
+			if self.sequenceLength == 1 and self.sequenceBuffer[0] == 79
 			{
+				if !self.appendSequence(value) { self.reset(); ret result }
+				key = self.special(self.sequenceText())
 				self.reset()
-				result, resultAllocated = appendDecoderResult(result, self.key(KeyAltBackspace, ""), resultAllocated)
+				result, resultAllocated = appendDecoderResult(result, key, resultAllocated)
 				ret result
 			}
-			if value == 98
+			// First byte immediately after ESC
+			if self.sequenceLength == 0
 			{
+				if value == 27
+				{
+					result, resultAllocated = appendDecoderResult(result, self.key(KeyEscape, ""), resultAllocated)
+					self.escape = true
+					self.escapeIdleTicks = 0
+					self.sequenceLength = 0
+					ret result
+				}
+				if value == 8 or value == 127
+				{
+					self.reset()
+					result, resultAllocated = appendDecoderResult(result, self.key(KeyAltBackspace, ""), resultAllocated)
+					ret result
+				}
+				if value == 98
+				{
+					self.reset()
+					result, resultAllocated = appendDecoderResult(result, self.key(KeyAltLeft, ""), resultAllocated)
+					ret result
+				}
+				if value == 102
+				{
+					self.reset()
+					result, resultAllocated = appendDecoderResult(result, self.key(KeyAltRight, ""), resultAllocated)
+					ret result
+				}
+				if value == 10 or value == 13
+				{
+					self.reset()
+					result, resultAllocated = appendDecoderResult(result, self.key(KeyAltEnter, "\n"), resultAllocated)
+					ret result
+				}
+				if value == 91 or value == 79
+				{
+					_ = self.appendSequence(value)
+					ret result
+				}
+				// Unrecognised Alt+<printable> — consume without leaking Esc + literal char.
+				if value >= 32 and value <= 126
+				{
+					self.byteBuffer[0] = inputByte(value)
+					self.reset()
+					result, resultAllocated = appendDecoderResult(result, self.keyMod(KeyNone, str(self.byteBuffer, 0, 1), false, true, false), resultAllocated)
+					ret result
+				}
 				self.reset()
-				result, resultAllocated = appendDecoderResult(result, self.key(KeyAltLeft, ""), resultAllocated)
 				ret result
 			}
-			if value == 102
+			// Continuation of CSI (\e[...) sequence
+			if value == 59 or value == 60 or (value >= 48 and value <= 57) or
+				(value >= 65 and value <= 90) or value == 109 or value == 117 or value == 126
 			{
-				self.reset()
-				result, resultAllocated = appendDecoderResult(result, self.key(KeyAltRight, ""), resultAllocated)
-				ret result
-			}
-			if value == 10 or value == 13
-			{
-				self.reset()
-				result, resultAllocated = appendDecoderResult(result, self.key(KeyAltEnter, "\n"), resultAllocated)
-				ret result
-			}
-			if value == 91 or value == 59 or value == 60 or (value >= 48 and value <= 57) or
-				(value >= 65 and value <= 90) or value == 109 or value == 117
-			{
-				self.appendSequence(value)
-				if self.sequenceLength > 64 { self.reset(); ret result }
+				if !self.appendSequence(value) { self.reset(); ret result }
 				if value == 77 or value == 109
 				{
 					mouse = self.mouse(self.sequenceText(), value == 109)
@@ -257,20 +379,21 @@ class Decoder
 				}
 				ret result
 			}
-			if value == 126
+			// Malformed CSI sequence: discard without leaking ESC or literal byte.
+			if value == 27
 			{
-				self.appendSequence(126)
-				key = self.special(self.sequenceText())
-				self.reset()
-			result, resultAllocated = appendDecoderResult(result, key, resultAllocated)
+				self.escape = true
+				self.escapeIdleTicks = 0
+				self.sequenceLength = 0
 				ret result
 			}
-			result, resultAllocated = appendDecoderResult(result, self.key(KeyEscape, ""), resultAllocated)
 			self.reset()
+			ret result
 		}
 		if value == 27
 		{
 			self.escape = true
+			self.escapeIdleTicks = 0
 			self.sequenceLength = 0
 			ret result
 		}
@@ -313,23 +436,70 @@ class Decoder
 		if value < 32 { ret result }
 		self.byteBuffer[0] = inputByte(value)
 		self.utf8 = self.utf8 + str(self.byteBuffer, 0, 1)
-		data = strbytes(self.utf8)
-		_, width, e = utf8.DecodeRune(data, 0)
-		if e != nil { ret result }
-		result, resultAllocated = appendDecoderResult(result, self.key(KeyNone, str(data, 0, width)), resultAllocated)
-		self.utf8 = str(data, width, len(data) - width)
+		for len(self.utf8) > 0
+		{
+			data = strbytes(self.utf8)
+			_, width, e = utf8.DecodeRune(data, 0)
+			if e == nil
+			{
+				result, resultAllocated = appendDecoderResult(result, self.key(KeyNone, str(data, 0, width)), resultAllocated)
+				self.utf8 = str(data, width, len(data) - width)
+				continue
+			}
+			expected = utf8ExpectedLength(int(data[0]))
+			if expected > len(data) and utf8ValidPrefix(data)
+			{
+				break
+			}
+			// Drop invalid lead or continuation byte so subsequent input stays responsive.
+			self.utf8 = str(data, 1, len(data) - 1)
+		}
 		ret result
 	}
 }
 
+fn pasteEndMarker(tail:[]byte) bool
+{
+	if len(tail) != 6 { ret false }
+	ret tail[0] == 27 and tail[1] == 91 and tail[2] == 50 and tail[3] == 48 and tail[4] == 49 and tail[5] == 126
+}
+
+fn utf8ExpectedLength(lead:int64) int64
+{
+	if lead < 0x80 { ret 1 }
+	if lead >= 0xC2 and lead <= 0xDF { ret 2 }
+	if lead >= 0xE0 and lead <= 0xEF { ret 3 }
+	if lead >= 0xF0 and lead <= 0xF4 { ret 4 }
+	ret 0
+}
+
+fn utf8ValidPrefix(data:[]byte) bool
+{
+	if len(data) == 0 { ret false }
+	b0 = int(data[0])
+	expected = utf8ExpectedLength(b0)
+	if expected == 0 or len(data) > expected { ret false }
+	if len(data) >= 2
+	{
+		b1 = int(data[1])
+		if (b1 & 0xC0) != 0x80 { ret false }
+		if b0 == 0xE0 and b1 < 0xA0 { ret false }
+		if b0 == 0xED and b1 >= 0xA0 { ret false }
+		if b0 == 0xF0 and b1 < 0x90 { ret false }
+		if b0 == 0xF4 and b1 >= 0x90 { ret false }
+	}
+	for i = 2; i < len(data); i += 1
+	{
+		if (int(data[i]) & 0xC0) != 0x80 { ret false }
+	}
+	ret true
+}
+
 fn inputByte(value:int64) byte
 {
-	for candidate:byte = 0; candidate < 255; candidate += 1
-	{
-		if int(candidate) == value { ret candidate }
-	}
-	if value == 255 { ret 255 }
-	ret 0
+	if value < 0 { ret 0 }
+	if value > 255 { ret 255 }
+	ret uint8(value)
 }
 
 fn decoderClearEvents(decoder:Decoder)
@@ -338,10 +508,7 @@ fn decoderClearEvents(decoder:Decoder)
 	{
 		decoder.events[i] = nil
 	}
-	unsafe
-	{
-		rawStore64(rawAddr(decoder.events), 8, 0)
-	}
+	decoder.events = decoder.events[0:0]
 	decoder.messageIndex = 0
 }
 
@@ -370,27 +537,50 @@ fn NewDecoder() Decoder { ret new Decoder }
 
 fn isWouldBlock(message:string) bool
 {
-	result = message == "errno 35" or message == "errno 11"
-	ret result
+	ret message == "errno 35" or message == "errno 11" or
+		message == "errno 10035" or
+		strings.Contains(message, "error 10035") or
+		strings.Contains(message, "error 232")
 }
 
-fn pollKeys(fd:int64, decoder:Decoder) []UIMessage, error
+fn pollKeys(fd:int64, decoder:Decoder) []UIMessage, bool, error
 {
+	if build.OS() == "windows"
+	{
+		ready, pe = os.Poll([fd], [1], 0)
+		if pe != nil
+		{
+			ret new([]UIMessage), false, error("tui: input poll failed: " + pe.str())
+		}
+		if len(ready) > 0 and (ready[0] & 1) == 0
+		{
+			if (ready[0] & 16) != 0
+			{
+				ret decoder.empty, true, nil
+			}
+			decoderClearEvents(decoder)
+			decoder.reuseEvents = true
+			keys = decoder.FlushIdle(escapeFlushTicks)
+			decoder.reuseEvents = false
+			ret keys, false, nil
+		}
+	}
 	data = decoder.buffer
 	n, e = os.Read(fd, data)
 	keys = decoder.empty
+	eof = false
 	resultError:error
 	if e != nil
 	{
 		description:string = e.str()
-		wouldBlock = isWouldBlock(e.str())
+		wouldBlock = isWouldBlock(description)
 		e = nil
 		if wouldBlock
 		{
 			description = ""
 			decoderClearEvents(decoder)
 			decoder.reuseEvents = true
-			keys = decoder.Flush()
+			keys = decoder.FlushIdle(escapeFlushTicks)
 			decoder.reuseEvents = false
 		}
 		else
@@ -398,6 +588,10 @@ fn pollKeys(fd:int64, decoder:Decoder) []UIMessage, error
 			keys = new([]UIMessage)
 			resultError = error("tui: input read failed: " + description)
 		}
+	}
+	else if n == 0
+	{
+		eof = true
 	}
 	else if n > 0
 	{
@@ -410,5 +604,5 @@ fn pollKeys(fd:int64, decoder:Decoder) []UIMessage, error
 		decoder.reuseEvents = false
 		keys = decoder.events
 	}
-	ret keys, resultError
+	ret keys, eof, resultError
 }

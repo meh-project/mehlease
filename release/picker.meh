@@ -2,6 +2,7 @@
 @inc os
 @inc strings
 @inc tui
+@inc utf8
 
 // TagPickerModel implements tui.Model for interactive git tag selection.
 class TagPickerModel
@@ -145,12 +146,12 @@ class TagPickerModel
 			{
 				if len(self.query) > 0
 				{
-					self.query = strings.Substring(self.query, 0, len(self.query) - 1)
+					self.query = dropLastRune(self.query)
 					self.applyFilter()
 				}
 				ret true
 			}
-			if text != "" and !msg.Ctrl and !msg.Alt
+			if code == tui.KeyNone and text != "" and !msg.Ctrl and !msg.Alt
 			{
 				self.query = self.query + text
 				self.applyFilter()
@@ -184,11 +185,11 @@ class TagPickerModel
 		}
 		if code == tui.KeyBackspace and len(self.query) > 0
 		{
-			self.query = strings.Substring(self.query, 0, len(self.query) - 1)
+			self.query = dropLastRune(self.query)
 			self.applyFilter()
 			ret true
 		}
-		if text != "" and !msg.Ctrl and !msg.Alt and text != "g" and text != "G"
+		if code == tui.KeyNone and text != "" and !msg.Ctrl and !msg.Alt and text != "g" and text != "G"
 		{
 			self.filtering = true
 			self.query = self.query + text
@@ -279,11 +280,28 @@ class TagPickerModel
 	}
 }
 
+fn dropLastRune(s:string) string
+{
+	if len(s) == 0 { ret "" }
+	data = strbytes(s)
+	lastStart:int64 = 0
+	offset:int64 = 0
+	for offset < len(data)
+	{
+		lastStart = offset
+		_, width, e = utf8.DecodeRune(data, offset)
+		if e != nil or width <= 0 { offset += 1 }
+		else { offset += width }
+	}
+	ret str(data, 0, lastStart)
+}
+
 fn padRight(s:string, width:int64) string
 {
-	if len(s) >= width { ret s }
+	w = tui.TextWidth(s)
+	if w >= width { ret s }
 	out = s
-	for len(out) < width { out = out + " " }
+	for i = w; i < width; i += 1 { out = out + " " }
 	ret out
 }
 

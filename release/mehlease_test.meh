@@ -2,6 +2,7 @@
 @inc os
 @inc strings
 @inc test
+@inc tui
 
 fn testSemverAndPrerelease(t:test.Tester)
 {
@@ -210,4 +211,31 @@ fn testNonSemverTagOrdering(t:test.Tester)
 	tNewer.date = 200
 	t.expect(tagBefore(tNewer, tOlder), "newer non-semver tagger date sorts first")
 	t.expect(!tagBefore(tOlder, tNewer), "older non-semver tagger date sorts after")
+}
+
+fn testPickerInputAndPadRight(t:test.Tester)
+{
+	tags = [new TagInfo("v1.0.0", "aaaaaaa"), new TagInfo("v1.1.0-café", "bbbbbbb")]
+	m = new TagPickerModel("owner/repo", tags)
+
+	// Enter filter mode and type multi-byte UTF-8
+	_ = m.Update(tui.NewKey(tui.KeyNone, "/"))
+	_ = m.Update(tui.NewKey(tui.KeyNone, "c"))
+	_ = m.Update(tui.NewKey(tui.KeyNone, "a"))
+	_ = m.Update(tui.NewKey(tui.KeyNone, "f"))
+	_ = m.Update(tui.NewKey(tui.KeyNone, "é"))
+	t.expect(m.query == "café", "multi-byte query accumulated")
+
+	// Shift+Enter and Alt+Enter must not append newline to query
+	_ = m.Update(tui.NewKey(tui.KeyShiftEnter, "\n"))
+	_ = m.Update(tui.NewKey(tui.KeyAltEnter, "\n"))
+	t.expect(m.query == "café", "Shift+Enter and Alt+Enter ignored in filter query")
+
+	// Backspace removes full UTF-8 rune, not a single byte
+	_ = m.Update(tui.NewKey(tui.KeyBackspace, ""))
+	t.expect(m.query == "caf", "Backspace removes last UTF-8 rune cleanly")
+
+	// padRight pads by display width, not byte length
+	padded = padRight("日本語", 8)
+	t.expect(padded == "日本語  ", "padRight pads 6-cell CJK string to 8 cells with 2 spaces")
 }

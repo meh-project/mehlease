@@ -1,0 +1,132 @@
+@mod tui
+@inc strings
+@inc term/ansi
+@inc test
+
+fn feedString(d:Decoder, s:string) []UIMessage
+{
+	out = new([]UIMessage)
+	data = strbytes(s)
+	for i = 0; i < len(data); i += 1
+	{
+		msgs = d.Feed(int(data[i]))
+		for m = msgs { append(out, m) }
+	}
+	ret out
+}
+
+fn testDecoderInvalidUtf8Recovery(t:test.Tester)
+{
+	d = NewDecoder()
+	// Invalid lead byte 0xFF followed by 'a'
+	m1 = d.Feed(0xFF)
+	t.expect(len(m1) == 0, "invalid lead byte dropped")
+	m2 = d.Feed(97)
+	t.expect(len(m2) == 1 and m2[0].Text == "a", "ASCII after invalid byte decodes")
+
+	// Truncated 2-byte lead 0xC3 followed by ASCII 'b'
+	m3 = d.Feed(0xC3)
+	t.expect(len(m3) == 0, "valid incomplete prefix waits")
+	m4 = d.Feed(98)
+	t.expect(len(m4) == 1 and m4[0].Text == "b", "invalid continuation recovers and decodes 'b'")
+
+	// Valid multi-byte UTF-8 'é' (0xC3 0xA9)
+	m5 = d.Feed(0xC3)
+	t.expect(len(m5) == 0, "first byte of é waits")
+	m6 = d.Feed(0xA9)
+	t.expect(len(m6) == 1 and m6[0].Text == "é", "valid multi-byte rune decodes")
+}
+
+fn testDecoderSS3AndAltSequences(t:test.Tester)
+{
+	d = NewDecoder()
+	up = feedString(d, "\eOA")
+	t.expect(len(up) == 1 and up[0].Code == KeyUp, "SS3 Up")
+	down = feedString(d, "\eOB")
+	t.expect(len(down) == 1 and down[0].Code == KeyDown, "SS3 Down")
+	right = feedString(d, "\eOC")
+	t.expect(len(right) == 1 and right[0].Code == KeyRight, "SS3 Right")
+	left = feedString(d, "\eOD")
+	t.expect(len(left) == 1 and left[0].Code == KeyLeft, "SS3 Left")
+	home = feedString(d, "\eOH")
+	t.expect(len(home) == 1 and home[0].Code == KeyHome, "SS3 Home")
+	endKey = feedString(d, "\eOF")
+	t.expect(len(endKey) == 1 and endKey[0].Code == KeyEnd, "SS3 End")
+
+	// Unrecognised Alt+x does not leak KeyEscape + literal 'x'
+	altX = feedString(d, "\ex")
+	t.expect(len(altX) == 1 and altX[0].Code == KeyNone and altX[0].Alt and altX[0].Text == "x", "unrecognised Alt+x has Alt=true")
+
+	// Alt-key 'b' inside a CSI sequence must not trigger KeyAltLeft
+	midCSI = feedString(d, "\e[1b")
+	t.expect(len(midCSI) == 0, "malformed CSI with 'b' discarded")
+	after = d.Feed(122)
+	t.expect(len(after) == 1 and after[0].Text == "z", "decoder recovers cleanly after malformed CSI")
+
+	// Shift+Enter and Alt+Enter populate modifier flags
+	se = feedString(d, "\e[13;2u")
+	t.expect(len(se) == 1 and se[0].Code == KeyShiftEnter and se[0].Shift, "Shift+Enter sets Shift=true")
+	ae = feedString(d, "\e[13;3u")
+	t.expect(len(ae) == 1 and ae[0].Code == KeyAltEnter and ae[0].Alt, "Alt+Enter sets Alt=true")
+}
+
+fn testDecoderOverflowAndSplitEscape(t:test.Tester)
+{
+	d = NewDecoder()
+	// Overflow 64-byte CSI buffer
+	_ = d.Feed(27)
+	_ = d.Feed(91)
+	for i = 0; i < 70; i += 1
+	{
+		_ = d.Feed(49) // '1'
+	}
+	t.expect(!d.escape, "CSI buffer overflow resets escape state")
+
+	// Split escape waits 2 idle ticks before flushing bare ESC
+	_ = d.Feed(27)
+	f1 = d.FlushIdle(2)
+	t.expect(len(f1) == 0 and d.escape, "first idle tick holds ESC")
+	f2 = d.FlushIdle(2)
+	t.expect(len(f2) == 1 and f2[0].Code == KeyEscape and !d.escape, "second idle tick flushes ESC")
+}
+
+fn testDecoderBracketedPaste(t:test.Tester)
+{
+	d = NewDecoder()
+	msgs = feedString(d, "\e[200~hello world\e[201~")
+	t.expect(len(msgs) == 1 and msgs[0].Code == KeyNone and msgs[0].Text == "hello world", "bracketed paste emits payload without terminator")
+}
+
+fn testScreenNoColorCursorAndWideOverwrite(t:test.Tester)
+{
+	prev = NewScreen(10, 2)
+	curr = NewScreen(10, 2)
+	st = DefaultStyle()
+	st.Inverse = true
+	st.Bold = true
+	st.Foreground = 2
+	_ = curr.Text(0, 0, "hi", st)
+
+	// NO_COLOR (colour=false) preserves Inverse and Bold, omits colour SGR
+	diffNoColor = Diff(prev, curr, false, false)
+	t.expect(strings.Contains(diffNoColor, ansi.Inverse), "NO_COLOR preserves Inverse")
+	t.expect(strings.Contains(diffNoColor, ansi.Bold), "NO_COLOR preserves Bold")
+	t.expect(strings.Contains(diffNoColor, ansi.HideCursor), "Diff hides cursor")
+	t.expect(!strings.Contains(diffNoColor, ansi.ShowCursor), "Diff keeps cursor hidden when CursorVisible is false")
+
+	curr.CursorVisible = true
+	diffCursor = Diff(prev, curr, false, false)
+	t.expect(strings.Contains(diffCursor, ansi.ShowCursor), "Diff shows cursor when CursorVisible is true")
+
+	// Wide-glyph partial overwrite clears partner cell
+	wScreen = NewScreen(6, 1)
+	plain = DefaultStyle()
+	_ = wScreen.Text(0, 0, "日", plain)
+	t.expect(wScreen.Cells[0].Width == 2 and wScreen.Cells[1].Width == 0, "wide glyph occupies 2 cells")
+	wScreen.Set(1, 0, "a", 1, plain)
+	t.expect(wScreen.Cells[0].Glyph == " " and wScreen.Cells[0].Width == 1, "overwriting trailing half clears leading cell")
+
+	_ = wScreen.Text(2, 0, "本", plain)
+	wScreen.Set(2, 0, "b", 1, plain)
+	t.expect(wScreen.Cells[3].Glyph == " " and wScreen.Cells[3].Width == 1, "overwriting leading half clears trailing cell")
+}

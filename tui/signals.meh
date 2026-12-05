@@ -1,0 +1,64 @@
+@mod tui
+@inc os
+
+class signalBox
+{
+	quit:chan[int64]
+	fn init(quit:chan[int64])
+	{
+		self.quit = quit
+	}
+}
+
+mut activeSignalBox:signalBox = nil
+
+fn handleTerminationSignal(received:int64) error
+{
+	box = activeSignalBox
+	if box != nil
+	{
+		q = box.quit
+		select
+		{
+			case q <- received: { }
+			default: { }
+		}
+	}
+	ret nil
+}
+
+class signalGuard
+{
+	handles:[]os.SignalHandle
+	fn init()
+	{
+		self.handles = new([]os.SignalHandle)
+	}
+	fn add(sig:int64)
+	{
+		handle, e = os.OnSignal(sig, handleTerminationSignal)
+		if e == nil and handle != nil
+		{
+			append(self.handles, handle)
+		}
+	}
+	fn Cancel()
+	{
+		for h = self.handles
+		{
+			if h != nil { _ = h.Cancel() }
+		}
+		self.handles = new([]os.SignalHandle)
+		activeSignalBox = nil
+	}
+}
+
+fn watchTerminationSignals(quit:chan[int64]) signalGuard
+{
+	activeSignalBox = new signalBox(quit)
+	guard = new signalGuard
+	guard.add(os.SIGTERM)
+	guard.add(os.SIGHUP)
+	guard.add(os.SIGINT)
+	ret guard
+}
