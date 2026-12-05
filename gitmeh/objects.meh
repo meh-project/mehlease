@@ -1,7 +1,7 @@
 @mod gitmeh
 @inc os
 @inc strings
-@inc zlib
+@inc compress/zlib
 @inc checksum
 
 class objectReadState
