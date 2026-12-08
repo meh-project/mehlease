@@ -283,17 +283,31 @@ fn CompareSemver(a:Semver, b:Semver) int64
 	ret len(aParts) - len(bParts)
 }
 
-// IsPrereleaseTag reports whether tag contains a known prerelease suffix.
+// IsPrereleaseTag reports whether tag contains a delimited prerelease marker.
 fn IsPrereleaseTag(tag:string) bool
 {
 	lower = strings.ToLower(tag)
-	markers = new([]string)
-	append(markers, "-rc"); append(markers, "-alpha"); append(markers, "-beta")
-	append(markers, "-dev"); append(markers, "-test"); append(markers, "-experimental")
-	append(markers, "-pre"); append(markers, "-canary"); append(markers, "-snapshot")
-	for m = markers
+	b = strbytes(lower)
+	n = len(b)
+	markers = ["rc", "alpha", "beta", "dev", "test", "experimental", "pre", "canary", "snapshot"]
+	for i = 0; i < n; i += 1
 	{
-		if strings.Contains(lower, m) { ret true }
+		ch = int64(b[i])
+		if ch != 45 and ch != 95 and ch != 46 { continue }
+		rest = strings.Substring(lower, i + 1, n - i - 1)
+		for m = markers
+		{
+			if strings.HasPrefix(rest, m)
+			{
+				mLen = len(m)
+				if len(rest) == mLen { ret true }
+				nextCh = int64(b[i + 1 + mLen])
+				if (nextCh >= 48 and nextCh <= 57) or nextCh == 45 or nextCh == 95 or nextCh == 46
+				{
+					ret true
+				}
+			}
+		}
 	}
 	ret false
 }

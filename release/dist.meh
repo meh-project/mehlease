@@ -268,11 +268,23 @@ fn PrepareChecksums(distDir:string, tag:string, files:[]DistFile) DistFile, stri
 		content = content + f.sha256 + "  " + f.uploadName + "\n"
 	}
 
-	csName = "checksums-" + tag + ".txt"
+	csName = "checksums-" + sanitiseTagFilename(tag) + ".txt"
 	csPath = os.PathJoin(distDir, csName)
 	df = new DistFile(csPath, csName, "checksums.txt", len(content))
 	df.sha256 = hexEncode(crypto.SHA256(strbytes(content)))
 	ret df, content, nil
+}
+
+fn sanitiseTagFilename(tag:string) string
+{
+	b = strbytes(tag)
+	out = bytes(len(b))
+	for i = 0; i < len(b); i += 1
+	{
+		if b[i] == 47 or b[i] == 92 { out[i] = 45 }
+		else { out[i] = b[i] }
+	}
+	ret str(out, 0, len(out))
 }
 
 // WriteChecksums persists the prepared checksums file to disk.

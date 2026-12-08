@@ -22,14 +22,14 @@ for p in ${platforms}; do
 		exe="${bin}.exe"
 		archive="dist/${bin}-${version}-${name}.zip"
 		mehc build -T "$p" --static-runtime --static-stdlib -o "${stage}/${exe}" -O size
-		cp README.md "$stage/"
+		cp README.md LICENSE "$stage/"
 		rm -f "$archive"
-		(cd "$stage" && zip -q "../${bin}-${version}-${name}.zip" "${exe}" README.md)
+		(cd "$stage" && zip -q "../${bin}-${version}-${name}.zip" "${exe}" README.md LICENSE)
 	else
 		archive="dist/${bin}-${version}-${name}.tgz"
 		mehc build -T "$p" --static-runtime --static-stdlib -o "${stage}/${bin}" -O size
-		cp README.md "$stage/"
-		tar zcpPf "$archive" -C "$stage" "${bin}" README.md
+		cp README.md LICENSE "$stage/"
+		tar zcpPf "$archive" -C "$stage" "${bin}" README.md LICENSE
 	fi
 	rm -rf "$stage"
 done

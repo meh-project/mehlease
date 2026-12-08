@@ -19,6 +19,12 @@ fn runMehlease(opt:args.ArgParser, posArgs:[]string) error
 	cfg, ce = release.ParseConfig(opt, posArgs)
 	if ce != nil { ret ce }
 
+	if cfg.showVersion
+	{
+		println("mehlease {}", release.Version)
+		ret nil
+	}
+
 	if cfg.repo == ""
 	{
 		repo, re = release.ResolveRepo(cfg.repoPath)
@@ -26,13 +32,16 @@ fn runMehlease(opt:args.ArgParser, posArgs:[]string) error
 		cfg.repo = repo
 	}
 
-	token, te = release.ResolveGitHubToken()
-	if te != nil
+	if !cfg.dryRun or cfg.tui
 	{
-		if !cfg.dryRun { ret te }
-		eprintln("warning: {} (continuing dry-run without GitHub lookup)", te.str())
+		token, te = release.ResolveGitHubToken()
+		if te != nil
+		{
+			if !cfg.dryRun { ret te }
+			eprintln("warning: {} (continuing dry-run without GitHub lookup)", te.str())
+		}
+		cfg.token = token
 	}
-	cfg.token = token
 
 	if cfg.tui
 	{
@@ -94,6 +103,10 @@ fn runMehlease(opt:args.ArgParser, posArgs:[]string) error
 
 	if !cfg.yes
 	{
+		if !os.Isatty(os.StdinFd())
+		{
+			ret error("non-interactive stdin: pass --yes/-y to proceed")
+		}
 		if !confirmPrompt("Proceed with GitHub release? [y/N] ")
 		{
 			println("Aborted.")
