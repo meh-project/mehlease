@@ -3,7 +3,7 @@
 @inc os
 @inc strings
 
-const Version:string = "v0.5.0"
+const Version:string = "v0.6.0"
 
 // Config holds the resolved CLI options and repository/auth state.
 class Config
