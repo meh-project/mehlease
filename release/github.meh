@@ -257,19 +257,40 @@ fn DeleteAsset(repo:string, assetId:int64, token:string) error
 	ret nil
 }
 
-// UploadAsset uploads a local file as a release asset.
+// UploadAsset uploads a local file as a release asset, retrying transient
+// network and 5xx/429 responses up to 3 times.
 fn UploadAsset(repo:string, releaseId:int64, assetName:string, filePath:string, token:string) error
 {
 	raw, re = os.ReadfileBytes(filePath)
 	if re != nil { ret error("read asset " + filePath + ": " + re.str()) }
+	body = str(raw, 0, len(raw))
 	url = "https://uploads.github.com/repos/" + repo + "/releases/" + IntStr(releaseId) + "/assets?name=" + urlEncodeQuery(assetName)
-	resp, e = githubRequest("POST", url, token, "application/octet-stream", str(raw, 0, len(raw)))
-	if e != nil { ret e }
-	if resp.status < 200 or resp.status >= 300
+	lastErr:error = nil
+	for attempt = 1; attempt <= 3; attempt += 1
 	{
-		ret formatGitHubError("upload asset " + assetName, resp)
+		resp, e = githubRequest("POST", url, token, "application/octet-stream", body)
+		if e == nil
+		{
+			if resp.status >= 200 and resp.status < 300
+			{
+				ret nil
+			}
+			lastErr = formatGitHubError("upload asset " + assetName, resp)
+			if resp.status != 429 and resp.status < 500
+			{
+				ret lastErr
+			}
+		}
+		else
+		{
+			lastErr = e
+		}
+		if attempt < 3
+		{
+			sleep(attempt * 1000)
+		}
 	}
-	ret nil
+	ret lastErr
 }
 
 // AssetMatches reports whether a remote asset matches the local file size and,

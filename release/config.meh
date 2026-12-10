@@ -3,7 +3,7 @@
 @inc os
 @inc strings
 
-const Version:string = "v0.6.0"
+const Version:string = "v0.7.0"
 
 // Config holds the resolved CLI options and repository/auth state.
 class Config
@@ -25,6 +25,7 @@ class Config
 	dryRun:bool
 	noChecksums:bool
 	showVersion:bool
+	jobs:int64
 	token:string
 
 	fn init()
@@ -46,6 +47,7 @@ class Config
 		self.dryRun = false
 		self.noChecksums = false
 		self.showVersion = false
+		self.jobs = 4
 		self.token = ""
 	}
 }
@@ -70,6 +72,7 @@ fn BuildCommand(handler:fn (args.ArgParser, []string) error) args.Command
 	root.addFlag("f", "force", "Alias for --yes")
 	root.addFlag("", "dry-run", "Preview matched files and actions without modifying GitHub")
 	root.addFlag("", "no-checksums", "Skip generating checksums-<tag>.txt")
+	root.addInt("j", "jobs", "Concurrent asset uploads (1-8)", 4)
 	root.addPosList("args", "Optional [tag] or [repo_path tag]")
 	root.setHandler(handler)
 	ret root
@@ -187,6 +190,10 @@ fn ParseConfig(opt:args.ArgParser, posArgs:[]string) Config, error
 	cfg.yes = opt.getBool("yes") or opt.getBool("force")
 	cfg.dryRun = opt.getBool("dry-run")
 	cfg.noChecksums = opt.getBool("no-checksums")
+	jobsVal, jobsErr = opt.getInt("jobs")
+	if jobsErr != nil { ret cfg, error("invalid --jobs value: " + jobsErr.str()) }
+	if jobsVal < 1 or jobsVal > 8 { ret cfg, error("--jobs must be between 1 and 8") }
+	cfg.jobs = jobsVal
 
 	if cfg.notes != "" and cfg.notesFile != ""
 	{

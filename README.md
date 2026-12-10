@@ -49,6 +49,7 @@ mehlease /path/to/repo v0.82.0 --generate-notes
 - `-y, --yes`, `-f, --force`: Skip confirmation prompts (required for non-interactive stdin).
 - `--dry-run`: Preview matched/ignored files and checksums without modifying GitHub.
 - `--no-checksums`: Skip generating `checksums-<tag>.txt` (uploaded as `checksums.txt`).
+- `-j, --jobs <n>`: Concurrent asset uploads (1–8, default: 4).
 
 ## Install
 

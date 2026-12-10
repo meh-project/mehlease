@@ -185,6 +185,56 @@ fn confirmPrompt(prompt:string) bool
 	ret lower == "y" or lower == "yes"
 }
 
+class uploadJob
+{
+	file:release.DistFile
+	deleteAssetId:int64
+}
+
+class uploadResult
+{
+	file:release.DistFile
+	err:error
+}
+
+fn sortUploadJobsLargestFirst(jobs:[]uploadJob)
+{
+	for i = 1; i < len(jobs); i += 1
+	{
+		cur = jobs[i]
+		j = i - 1
+		for j >= 0 and jobs[j].file.size < cur.file.size
+		{
+			jobs[j + 1] = jobs[j]
+			j -= 1
+		}
+		jobs[j + 1] = cur
+	}
+}
+
+fn runUploadWorker(repo:string, releaseId:int64, token:string, jobsCh:chan[uploadJob], doneCh:chan[uploadResult])
+{
+	for
+	{
+		job = <-jobsCh
+		if job == nil { ret }
+		res = new uploadResult
+		res.file = job.file
+		if job.deleteAssetId != 0
+		{
+			de = release.DeleteAsset(repo, job.deleteAssetId, token)
+			if de != nil
+			{
+				res.err = de
+				doneCh <- res
+				continue
+			}
+		}
+		res.err = release.UploadAsset(repo, releaseId, job.file.uploadName, job.file.absPath, token)
+		doneCh <- res
+	}
+}
+
 fn syncRelease(cfg:release.Config, matched:[]release.DistFile, checksumFile:release.DistFile) error
 {
 	rel, found, fe = release.FindReleaseByTag(cfg.repo, cfg.tag, cfg.token)
@@ -214,6 +264,7 @@ fn syncRelease(cfg:release.Config, matched:[]release.DistFile, checksumFile:rele
 	for f = matched { append(toUpload, f) }
 	if checksumFile != nil { append(toUpload, checksumFile) }
 
+	jobs = new([]uploadJob)
 	for f = toUpload
 	{
 		if f.sha256 == ""
@@ -228,6 +279,8 @@ fn syncRelease(cfg:release.Config, matched:[]release.DistFile, checksumFile:rele
 		}
 
 		existing = findAssetByName(rel.assets, f.uploadName)
+		job = new uploadJob
+		job.file = f
 		if existing != nil
 		{
 			if release.AssetMatches(existing, f)
@@ -235,21 +288,47 @@ fn syncRelease(cfg:release.Config, matched:[]release.DistFile, checksumFile:rele
 				println("  = {} (unchanged, skipped)", f.uploadName)
 				continue
 			}
-			println("  ~ {} (size/hash changed, replacing)", f.uploadName)
-			de = release.DeleteAsset(cfg.repo, existing.id, cfg.token)
-			if de != nil
-			{
-				handleUploadFailure(cfg, rel, createdDraft, de)
-				ret de
-			}
+			println("  ~ {} (size/hash changed, queued for replace)", f.uploadName)
+			job.deleteAssetId = existing.id
+		}
+		append(jobs, job)
+	}
+
+	if len(jobs) > 0
+	{
+		sortUploadJobsLargestFirst(jobs)
+		workers = cfg.jobs
+		if workers > len(jobs) { workers = len(jobs) }
+		println("Uploading {} asset(s) with {} worker(s)...", len(jobs), workers)
+
+		jobsCh = new(chan[uploadJob], len(jobs))
+		doneCh = new(chan[uploadResult], len(jobs))
+		for job = jobs { jobsCh <- job }
+		close(jobsCh)
+
+		for w = 0; w < workers; w += 1
+		{
+			co runUploadWorker(cfg.repo, rel.id, cfg.token, jobsCh, doneCh)
 		}
 
-		println("  ^ uploading {} ({})...", f.uploadName, release.FormatBytes(f.size))
-		ue = release.UploadAsset(cfg.repo, rel.id, f.uploadName, f.absPath, cfg.token)
-		if ue != nil
+		firstErr:error = nil
+		for done = 0; done < len(jobs); done += 1
 		{
-			handleUploadFailure(cfg, rel, createdDraft, ue)
-			ret ue
+			res = <-doneCh
+			if res.err != nil
+			{
+				eprintln("  ! {} failed: {}", res.file.uploadName, res.err.str())
+				if firstErr == nil { firstErr = res.err }
+			}
+			else
+			{
+				println("  ^ uploaded {} ({}) [{}/{}]", res.file.uploadName, release.FormatBytes(res.file.size), done + 1, len(jobs))
+			}
+		}
+		if firstErr != nil
+		{
+			handleUploadFailure(cfg, rel, createdDraft, firstErr)
+			ret firstErr
 		}
 	}
 

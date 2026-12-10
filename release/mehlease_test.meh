@@ -1,4 +1,5 @@
 @mod release
+@inc args
 @inc os
 @inc strings
 @inc test
@@ -256,4 +257,31 @@ fn testAuditValidationAndEdgeCases(t:test.Tester)
 
 	t.expect(sanitiseTagFilename("release/v1.0.0") == "release-v1.0.0", "slash in tag sanitised for checksum filename")
 	t.expect(sanitiseTagFilename("v0.5.0") == "v0.5.0", "normal tag unchanged")
+}
+
+fn testJobsFlagParsing(t:test.Tester)
+{
+	parsed = [int64(0)]
+	cmd = BuildCommand(fn (opt:args.ArgParser, posArgs:[]string) error
+	{
+		cfg, e = ParseConfig(opt, posArgs)
+		if e != nil { ret e }
+		parsed[0] = cfg.jobs
+		ret nil
+	})
+
+	e1 = args.RunApp(cmd, ["mehlease", "--dry-run"])
+	t.expect(e1 == nil and parsed[0] == 4, "default --jobs is 4")
+
+	e2 = args.RunApp(cmd, ["mehlease", "-j", "2", "--dry-run"])
+	t.expect(e2 == nil and parsed[0] == 2, "-j 2 sets jobs to 2")
+
+	e3 = args.RunApp(cmd, ["mehlease", "--jobs", "8", "--dry-run"])
+	t.expect(e3 == nil and parsed[0] == 8, "--jobs 8 sets jobs to 8")
+
+	e4 = args.RunApp(cmd, ["mehlease", "--jobs", "0", "--dry-run"])
+	t.expect(e4 != nil, "--jobs 0 rejected")
+
+	e5 = args.RunApp(cmd, ["mehlease", "--jobs", "9", "--dry-run"])
+	t.expect(e5 != nil, "--jobs 9 rejected")
 }
