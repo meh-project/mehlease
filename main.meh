@@ -238,6 +238,52 @@ fn runUploadWorker(slot:int64, repo:string, releaseId:int64, token:string, jobsC
 	}
 }
 
+fn runUploadPool(repo:string, releaseId:int64, token:string, jobs:[]uploadJob, workers:int64, progress:release.UploadProgress) error
+{
+	jobsCh = new(chan[uploadJob], len(jobs))
+	doneCh = new(chan[uploadResult], len(jobs))
+	for job = jobs { jobsCh <- job }
+	close(jobsCh)
+
+	for w = 0; w < workers; w += 1
+	{
+		co runUploadWorker(w, repo, releaseId, token, jobsCh, doneCh, progress)
+	}
+
+	firstErr:error = nil
+	for done = 0; done < len(jobs); done += 1
+	{
+		res = <-doneCh
+		if res.err != nil and firstErr == nil
+		{
+			firstErr = res.err
+		}
+	}
+	ret firstErr
+}
+
+fn runUploadsWithProgress(cfg:release.Config, releaseId:int64, createdDraft:bool, jobs:[]uploadJob, workers:int64) error
+{
+	totalBytes:int64 = 0
+	for job = jobs { totalBytes += job.file.size }
+
+	progress = release.NewUploadProgress(len(jobs), totalBytes, workers)
+	draftId:int64 = 0
+	if createdDraft { draftId = releaseId }
+	sigGuard = release.WatchUploadSignals(progress, draftId, cfg.tag)
+	defer { sigGuard.Cancel() }
+
+	progress.Start()
+	defer { progress.Finish() }
+
+	stopTick = new(chan[int64], 1)
+	tickDone = new(chan[int64], 1)
+	_ = co release.RunProgressTicker(progress, stopTick, tickDone)
+	defer { stopTick <- 1; _:int64 = <-tickDone }
+
+	ret runUploadPool(cfg.repo, releaseId, cfg.token, jobs, workers, progress)
+}
+
 fn syncRelease(cfg:release.Config, matched:[]release.DistFile, checksumFile:release.DistFile) error
 {
 	rel, found, fe = release.FindReleaseByTag(cfg.repo, cfg.tag, cfg.token)
@@ -302,32 +348,8 @@ fn syncRelease(cfg:release.Config, matched:[]release.DistFile, checksumFile:rele
 		sortUploadJobsLargestFirst(jobs)
 		workers = cfg.jobs
 		if workers > len(jobs) { workers = len(jobs) }
-		totalBytes:int64 = 0
-		for job = jobs { totalBytes += job.file.size }
 
-		progress = release.NewUploadProgress(len(jobs), totalBytes, workers)
-		progress.Start()
-
-		jobsCh = new(chan[uploadJob], len(jobs))
-		doneCh = new(chan[uploadResult], len(jobs))
-		for job = jobs { jobsCh <- job }
-		close(jobsCh)
-
-		for w = 0; w < workers; w += 1
-		{
-			co runUploadWorker(w, cfg.repo, rel.id, cfg.token, jobsCh, doneCh, progress)
-		}
-
-		firstErr:error = nil
-		for done = 0; done < len(jobs); done += 1
-		{
-			res = <-doneCh
-			if res.err != nil and firstErr == nil
-			{
-				firstErr = res.err
-			}
-		}
-		progress.Finish()
+		firstErr = runUploadsWithProgress(cfg, rel.id, createdDraft, jobs, workers)
 		if firstErr != nil
 		{
 			handleUploadFailure(cfg, rel, createdDraft, firstErr)

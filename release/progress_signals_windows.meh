@@ -1,0 +1,78 @@
+@mod release
+@inc os
+
+class uploadSignalContext
+{
+	progress:UploadProgress
+	draftReleaseId:int64
+	tag:string
+
+	fn init(progress:UploadProgress, draftReleaseId:int64, tag:string)
+	{
+		self.progress = progress
+		self.draftReleaseId = draftReleaseId
+		self.tag = tag
+	}
+}
+
+mut activeUploadSignalCtx:uploadSignalContext = nil
+
+fn handleUploadInterrupt(received:int64) error
+{
+	if received == 0 { ret nil }
+	ctx = activeUploadSignalCtx
+	if ctx != nil and ctx.progress != nil
+	{
+		ctx.progress.Abort()
+	}
+	eprintln("\nInterrupted.")
+	if ctx != nil and ctx.draftReleaseId != 0
+	{
+		eprintln("Note: draft release #{} for {} remains on GitHub.", ctx.draftReleaseId, ctx.tag)
+	}
+	exit(130)
+	ret nil
+}
+
+// UploadSignalGuard cancels signal handlers installed during an upload batch.
+class UploadSignalGuard
+{
+	handles:[]os.SignalHandle
+
+	fn init()
+	{
+		self.handles = new([]os.SignalHandle)
+	}
+
+	fn add(sig:int64)
+	{
+		handle, e = os.OnSignal(sig, handleUploadInterrupt)
+		if e == nil and handle != nil
+		{
+			append(self.handles, handle)
+		}
+	}
+
+	// Cancel removes the installed signal handlers.
+	fn Cancel()
+	{
+		for h = self.handles
+		{
+			if h != nil { _ = h.Cancel() }
+		}
+		self.handles = new([]os.SignalHandle)
+		activeUploadSignalCtx = nil
+	}
+}
+
+// WatchUploadSignals restores terminal state and reports any newly created draft
+// release if the process receives SIGINT, SIGTERM, or SIGBREAK during uploads.
+fn WatchUploadSignals(progress:UploadProgress, draftReleaseId:int64, tag:string) UploadSignalGuard
+{
+	activeUploadSignalCtx = new uploadSignalContext(progress, draftReleaseId, tag)
+	guard = new UploadSignalGuard
+	guard.add(os.SIGINT)
+	guard.add(os.SIGTERM)
+	guard.add(os.SIGBREAK)
+	ret guard
+}

@@ -293,15 +293,20 @@ fn testUploadProgressFormattingAndState(t:test.Tester)
 	t.expect(RenderProgressBar(100, 100, 10) == "[██████████] 100%", "100% progress bar")
 	t.expect(RenderProgressBar(150, 100, 10) == "[██████████] 100%", "clamped >100% progress bar")
 
-	t.expect(FormatDurationMs(0) == "0.0s", "0ms duration")
-	t.expect(FormatDurationMs(1420) == "1.4s", "1.4s duration")
-	t.expect(FormatDurationMs(72000) == "1m 12s", "1m 12s duration")
+	t.expect(FormatDuration(-5) == "0s", "negative duration clamped to 0s")
+	t.expect(FormatDuration(0) == "0s", "0s duration")
+	t.expect(FormatDuration(14) == "14s", "14s duration")
+	t.expect(FormatDuration(72) == "1m 12s", "1m 12s duration")
 
 	t.expect(SpinnerFrame(0) == "⠋", "spinner frame 0")
 	t.expect(SpinnerFrame(10) == "⠋", "spinner wraps at 10")
 
 	p = NewUploadProgress(2, 300, 2)
 	p.tty = false
+	p.Start()
+	stopTick = new(chan[int64], 1)
+	tickDone = new(chan[int64], 1)
+	_ = co RunProgressTicker(p, stopTick, tickDone)
 	p.SetWorker(0, "a.tgz", 100, "uploading", 1)
 	p.SetWorker(1, "b.tgz", 200, "uploading", 2)
 	t.expect(p.workers[0].active and p.workers[1].attempt == 2, "worker slots track active uploads and retry attempts")
@@ -309,4 +314,63 @@ fn testUploadProgressFormattingAndState(t:test.Tester)
 	p.Complete(1, "b.tgz", 200, error("boom"))
 	t.expect(p.doneFiles == 2 and p.doneBytes == 100 and p.failedFiles == 1, "Complete tracks files, bytes, and failures")
 	t.expect(!p.workers[0].active and !p.workers[1].active, "worker slots cleared on completion")
+	stopTick <- 1
+	_:int64 = <-tickDone
+	p.Finish()
+	t.expect(p.stopped, "Finish marks progress stopped")
+}
+
+fn simProgressWorker(slot:int64, jobsCh:chan[int64], doneCh:chan[int64], p:UploadProgress)
+{
+	for
+	{
+		job = <-jobsCh
+		if job == 0 { ret }
+		name = "asset-" + IntStr(job) + ".tgz"
+		p.SetWorker(slot, name, 100, "uploading", 1)
+		sleep(120)
+		p.Complete(slot, name, 100, nil)
+		doneCh <- job
+	}
+}
+
+fn runSimProgressPool(p:UploadProgress) int64
+{
+	jobsCh = new(chan[int64], 4)
+	doneCh = new(chan[int64], 4)
+	for i = 1; i <= 4; i += 1 { jobsCh <- i }
+	close(jobsCh)
+	for w = 0; w < 2; w += 1
+	{
+		co simProgressWorker(w, jobsCh, doneCh, p)
+	}
+	count:int64 = 0
+	for i = 0; i < 4; i += 1
+	{
+		_:int64 = <-doneCh
+		count += 1
+	}
+	ret count
+}
+
+fn testUploadProgressConcurrentPool(t:test.Tester)
+{
+	p = NewUploadProgress(4, 400, 2)
+	p.Start()
+	stopTick = new(chan[int64], 1)
+	tickDone = new(chan[int64], 1)
+	_ = co RunProgressTicker(p, stopTick, tickDone)
+
+	count = runSimProgressPool(p)
+
+	stopTick <- 1
+	_:int64 = <-tickDone
+	p.Finish()
+
+	t.expect(count == 4, "all 4 simulated uploads completed")
+	t.expect(p.doneFiles == 4 and p.doneBytes == 400 and p.failedFiles == 0, "progress recorded all 4 uploads")
+	if p.IsTTY()
+	{
+		t.expect(p.frame > 0, "TTY ticker advanced spinner frames during upload")
+	}
 }

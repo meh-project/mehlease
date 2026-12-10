@@ -12,7 +12,7 @@ class activeUpload
 	size:int64
 	phase:string
 	attempt:int64
-	startedMs:int64
+	startedSec:int64
 
 	fn init()
 	{
@@ -21,7 +21,7 @@ class activeUpload
 		self.size = 0
 		self.phase = ""
 		self.attempt = 1
-		self.startedMs = 0
+		self.startedSec = 0
 	}
 }
 
@@ -38,15 +38,13 @@ class UploadProgress
 	doneFiles:int64
 	doneBytes:int64
 	failedFiles:int64
-	startedMs:int64
+	startedSec:int64
 	frame:int64
 	footerLines:int64
 	workers:[]activeUpload
 	outOriginal:term.State
 	started:bool
 	stopped:bool
-	stopCh:chan[int64]
-	doneCh:chan[int64]
 
 	fn init(totalFiles:int64, totalBytes:int64, workerCount:int64)
 	{
@@ -59,7 +57,7 @@ class UploadProgress
 		self.doneFiles = 0
 		self.doneBytes = 0
 		self.failedFiles = 0
-		self.startedMs = now()
+		self.startedSec = now()
 		self.frame = 0
 		self.footerLines = 0
 		self.workers = new([]activeUpload)
@@ -71,12 +69,18 @@ class UploadProgress
 		self.outOriginal = nil
 		self.started = false
 		self.stopped = false
-		self.stopCh = new(chan[int64], 1)
-		self.doneCh = new(chan[int64], 1)
 	}
 
-	// Start begins rendering progress. On a TTY it hides the cursor and starts
-	// a 100 ms animation ticker; otherwise it prints a plain header line.
+	// IsTTY reports whether stdout is a terminal receiving live progress updates.
+	fn IsTTY() bool
+	{
+		ret self.tty
+	}
+
+	// Start begins rendering progress. On a TTY it hides the cursor and draws
+	// the initial footer; otherwise it prints a plain header line.
+	// Callers driving live animation should spawn RunProgressTicker in a scope
+	// that outlives the upload worker pool.
 	fn Start()
 	{
 		self.lock.lock()
@@ -86,7 +90,7 @@ class UploadProgress
 			ret
 		}
 		self.started = true
-		self.startedMs = now()
+		self.startedSec = now()
 		if !self.tty
 		{
 			self.lock.unlock()
@@ -108,7 +112,6 @@ class UploadProgress
 		_ = os.WriteAllStr(os.StdoutFd(), ansi.HideCursor)
 		self.drawFooterLocked()
 		self.lock.unlock()
-		_ = co progressTickLoop(self, self.stopCh, self.doneCh)
 	}
 
 	// SetWorker updates the active job and phase for a worker slot.
@@ -120,7 +123,7 @@ class UploadProgress
 			w = self.workers[slot]
 			if !w.active or w.name != name
 			{
-				w.startedMs = now()
+				w.startedSec = now()
 			}
 			w.active = true
 			w.name = name
@@ -139,26 +142,31 @@ class UploadProgress
 	fn Complete(slot:int64, name:string, size:int64, err:error)
 	{
 		self.lock.lock()
-		elapsedMs:int64 = 0
+		if self.stopped
+		{
+			self.lock.unlock()
+			ret
+		}
+		elapsedSec:int64 = 0
 		if slot >= 0 and slot < len(self.workers)
 		{
 			w = self.workers[slot]
-			if w.startedMs > 0
+			if w.startedSec > 0
 			{
-				elapsedMs = now() - w.startedMs
-				if elapsedMs < 0 { elapsedMs = 0 }
+				elapsedSec = now() - w.startedSec
+				if elapsedSec < 0 { elapsedSec = 0 }
 			}
 			w.active = false
 			w.name = ""
 			w.phase = ""
 			w.attempt = 1
-			w.startedMs = 0
+			w.startedSec = 0
 		}
 		self.doneFiles += 1
 		if err != nil { self.failedFiles += 1 }
 		else { self.doneBytes += size }
 
-		elapsedStr = FormatDurationMs(elapsedMs)
+		elapsedStr = FormatDuration(elapsedSec)
 		if self.tty
 		{
 			self.clearFooterLocked()
@@ -206,8 +214,23 @@ class UploadProgress
 		self.lock.unlock()
 	}
 
-	// Finish stops the ticker, clears the live footer, restores the cursor, and
-	// prints a concise upload summary.
+	// Abort clears the live footer and restores terminal state without printing
+	// a completion summary (used on signal interruption).
+	fn Abort()
+	{
+		self.lock.lock()
+		if self.stopped
+		{
+			self.lock.unlock()
+			ret
+		}
+		self.stopped = true
+		self.restoreTerminalLocked()
+		self.lock.unlock()
+	}
+
+	// Finish clears the live footer, restores the cursor, and prints a concise
+	// upload summary.
 	fn Finish()
 	{
 		self.lock.lock()
@@ -217,28 +240,8 @@ class UploadProgress
 			ret
 		}
 		self.stopped = true
-		wasTty = self.tty
-		wasStarted = self.started
-		self.lock.unlock()
-
-		if wasTty and wasStarted
-		{
-			self.stopCh <- 1
-			_:int64 = <-self.doneCh
-		}
-
-		self.lock.lock()
-		if self.tty
-		{
-			self.clearFooterLocked()
-			_ = os.WriteAllStr(os.StdoutFd(), ansi.ShowCursor)
-			if self.outOriginal != nil
-			{
-				_ = term.Set(os.StdoutFd(), self.outOriginal)
-				self.outOriginal = nil
-			}
-		}
-		totalElapsed = FormatDurationMs(now() - self.startedMs)
+		self.restoreTerminalLocked()
+		totalElapsed = FormatDuration(now() - self.startedSec)
 		okCount = self.doneFiles - self.failedFiles
 		summary = ""
 		if self.failedFiles == 0
@@ -251,6 +254,18 @@ class UploadProgress
 		}
 		self.lock.unlock()
 		println("{}", summary)
+	}
+
+	fn restoreTerminalLocked()
+	{
+		if !self.tty { ret }
+		self.clearFooterLocked()
+		_ = os.WriteAllStr(os.StdoutFd(), ansi.ShowCursor)
+		if self.outOriginal != nil
+		{
+			_ = term.Set(os.StdoutFd(), self.outOriginal)
+			self.outOriginal = nil
+		}
 	}
 
 	fn tint(code:string, text:string) string
@@ -279,21 +294,21 @@ class UploadProgress
 		{
 			bar = RenderProgressBar(self.doneFiles, self.totalFiles, 20)
 		}
-		elapsed = FormatDurationMs(now() - self.startedMs)
+		elapsed = FormatDuration(now() - self.startedSec)
 		headerPlain = "Uploading " + bar + " (" + IntStr(self.doneFiles) + "/" + IntStr(self.totalFiles) + ", " + FormatBytes(self.doneBytes) + " / " + FormatBytes(self.totalBytes) + ", " + elapsed + ")"
 		headerClipped = tui.ClipText(headerPlain, maxCols - 1)
 		out = ansi.ClearLine + self.tint(ansi.Bold, headerClipped) + "\n"
 		lines:int64 = 1
 
-		nowMs = now()
+		nowSec = now()
 		for i = 0; i < len(self.workers); i += 1
 		{
 			w = self.workers[i]
 			if !w.active { continue }
-			wElapsed = nowMs - w.startedMs
+			wElapsed = nowSec - w.startedSec
 			if wElapsed < 0 { wElapsed = 0 }
 			spin = SpinnerFrame(self.frame + i)
-			detail = FormatBytes(w.size) + ", " + FormatDurationMs(wElapsed)
+			detail = FormatBytes(w.size) + ", " + FormatDuration(wElapsed)
 			if w.phase == "deleting"
 			{
 				detail = "replacing, " + detail
@@ -323,9 +338,12 @@ class UploadProgress
 	}
 }
 
-fn progressTickLoop(p:UploadProgress, stopCh:chan[int64], doneCh:chan[int64])
+// RunProgressTicker drives 100 ms TTY spinner updates until stopCh receives a
+// value. It exits immediately when p is not attached to a TTY.
+fn RunProgressTicker(p:UploadProgress, stopCh:chan[int64], doneCh:chan[int64])
 {
 	defer { doneCh <- 1 }
+	if !p.IsTTY() { ret }
 	sig:int64 = 0
 	for
 	{
@@ -380,17 +398,15 @@ fn RenderProgressBar(done:int64, total:int64, width:int64) string
 	ret bar
 }
 
-// FormatDurationMs formats a millisecond duration as e.g. "0.4s", "3.2s", or "1m 12s".
-fn FormatDurationMs(ms:int64) string
+// FormatDuration formats an elapsed duration in seconds as e.g. "0s", "3s", or "1m 12s".
+fn FormatDuration(secs:int64) string
 {
-	if ms < 0 { ms = 0 }
-	if ms < 60000
+	if secs < 0 { secs = 0 }
+	if secs < 60
 	{
-		tenths = (ms + 50) / 100
-		ret IntStr(tenths / 10) + "." + IntStr(tenths % 10) + "s"
+		ret IntStr(secs) + "s"
 	}
-	totalSecs = (ms + 500) / 1000
-	mins = totalSecs / 60
-	secs = totalSecs % 60
-	ret IntStr(mins) + "m " + IntStr(secs) + "s"
+	mins = secs / 60
+	rem = secs % 60
+	ret IntStr(mins) + "m " + IntStr(rem) + "s"
 }
