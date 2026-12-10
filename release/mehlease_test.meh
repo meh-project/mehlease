@@ -285,3 +285,28 @@ fn testJobsFlagParsing(t:test.Tester)
 	e5 = args.RunApp(cmd, ["mehlease", "--jobs", "9", "--dry-run"])
 	t.expect(e5 != nil, "--jobs 9 rejected")
 }
+
+fn testUploadProgressFormattingAndState(t:test.Tester)
+{
+	t.expect(RenderProgressBar(0, 100, 10) == "[░░░░░░░░░░] 0%", "0% progress bar")
+	t.expect(RenderProgressBar(50, 100, 10) == "[█████░░░░░] 50%", "50% progress bar")
+	t.expect(RenderProgressBar(100, 100, 10) == "[██████████] 100%", "100% progress bar")
+	t.expect(RenderProgressBar(150, 100, 10) == "[██████████] 100%", "clamped >100% progress bar")
+
+	t.expect(FormatDurationMs(0) == "0.0s", "0ms duration")
+	t.expect(FormatDurationMs(1420) == "1.4s", "1.4s duration")
+	t.expect(FormatDurationMs(72000) == "1m 12s", "1m 12s duration")
+
+	t.expect(SpinnerFrame(0) == "⠋", "spinner frame 0")
+	t.expect(SpinnerFrame(10) == "⠋", "spinner wraps at 10")
+
+	p = NewUploadProgress(2, 300, 2)
+	p.tty = false
+	p.SetWorker(0, "a.tgz", 100, "uploading", 1)
+	p.SetWorker(1, "b.tgz", 200, "uploading", 2)
+	t.expect(p.workers[0].active and p.workers[1].attempt == 2, "worker slots track active uploads and retry attempts")
+	p.Complete(0, "a.tgz", 100, nil)
+	p.Complete(1, "b.tgz", 200, error("boom"))
+	t.expect(p.doneFiles == 2 and p.doneBytes == 100 and p.failedFiles == 1, "Complete tracks files, bytes, and failures")
+	t.expect(!p.workers[0].active and !p.workers[1].active, "worker slots cleared on completion")
+}

@@ -1,0 +1,396 @@
+@mod release
+@inc os
+@inc term
+@inc term/ansi
+@inc tui
+
+// activeUpload tracks the current in-flight job for one worker slot.
+class activeUpload
+{
+	active:bool
+	name:string
+	size:int64
+	phase:string
+	attempt:int64
+	startedMs:int64
+
+	fn init()
+	{
+		self.active = false
+		self.name = ""
+		self.size = 0
+		self.phase = ""
+		self.attempt = 1
+		self.startedMs = 0
+	}
+}
+
+// UploadProgress renders live multi-worker upload progress on a TTY
+// (overall progress bar + per-worker spinners + permanent completion log)
+// and falls back to plain line-by-line logs when stdout is not a TTY.
+class UploadProgress
+{
+	lock:mutex
+	tty:bool
+	colour:bool
+	totalFiles:int64
+	totalBytes:int64
+	doneFiles:int64
+	doneBytes:int64
+	failedFiles:int64
+	startedMs:int64
+	frame:int64
+	footerLines:int64
+	workers:[]activeUpload
+	outOriginal:term.State
+	started:bool
+	stopped:bool
+	stopCh:chan[int64]
+	doneCh:chan[int64]
+
+	fn init(totalFiles:int64, totalBytes:int64, workerCount:int64)
+	{
+		self.lock = new mutex
+		self.tty = os.Isatty(os.StdoutFd())
+		noColourValue, noColour = os.Getenv("NO_COLOR")
+		self.colour = self.tty and !(noColour and noColourValue != "")
+		self.totalFiles = totalFiles
+		self.totalBytes = totalBytes
+		self.doneFiles = 0
+		self.doneBytes = 0
+		self.failedFiles = 0
+		self.startedMs = now()
+		self.frame = 0
+		self.footerLines = 0
+		self.workers = new([]activeUpload)
+		if workerCount < 1 { workerCount = 1 }
+		for i = 0; i < workerCount; i += 1
+		{
+			append(self.workers, new activeUpload)
+		}
+		self.outOriginal = nil
+		self.started = false
+		self.stopped = false
+		self.stopCh = new(chan[int64], 1)
+		self.doneCh = new(chan[int64], 1)
+	}
+
+	// Start begins rendering progress. On a TTY it hides the cursor and starts
+	// a 100 ms animation ticker; otherwise it prints a plain header line.
+	fn Start()
+	{
+		self.lock.lock()
+		if self.started
+		{
+			self.lock.unlock()
+			ret
+		}
+		self.started = true
+		self.startedMs = now()
+		if !self.tty
+		{
+			self.lock.unlock()
+			println("Uploading {} asset(s) with {} worker(s)...", self.totalFiles, len(self.workers))
+			ret
+		}
+		if build.OS() == "windows"
+		{
+			savedOut, oe = term.Get(os.StdoutFd())
+			if oe == nil
+			{
+				outVT, ve = term.Configure(savedOut, false, false, false, false, true)
+				if ve == nil and term.Set(os.StdoutFd(), outVT) == nil
+				{
+					self.outOriginal = savedOut
+				}
+			}
+		}
+		_ = os.WriteAllStr(os.StdoutFd(), ansi.HideCursor)
+		self.drawFooterLocked()
+		self.lock.unlock()
+		_ = co progressTickLoop(self, self.stopCh, self.doneCh)
+	}
+
+	// SetWorker updates the active job and phase for a worker slot.
+	fn SetWorker(slot:int64, name:string, size:int64, phase:string, attempt:int64)
+	{
+		self.lock.lock()
+		if slot >= 0 and slot < len(self.workers)
+		{
+			w = self.workers[slot]
+			if !w.active or w.name != name
+			{
+				w.startedMs = now()
+			}
+			w.active = true
+			w.name = name
+			w.size = size
+			w.phase = phase
+			w.attempt = attempt
+			if self.tty and !self.stopped
+			{
+				self.drawFooterLocked()
+			}
+		}
+		self.lock.unlock()
+	}
+
+	// Complete records a finished or failed upload and prints its permanent log line.
+	fn Complete(slot:int64, name:string, size:int64, err:error)
+	{
+		self.lock.lock()
+		elapsedMs:int64 = 0
+		if slot >= 0 and slot < len(self.workers)
+		{
+			w = self.workers[slot]
+			if w.startedMs > 0
+			{
+				elapsedMs = now() - w.startedMs
+				if elapsedMs < 0 { elapsedMs = 0 }
+			}
+			w.active = false
+			w.name = ""
+			w.phase = ""
+			w.attempt = 1
+			w.startedMs = 0
+		}
+		self.doneFiles += 1
+		if err != nil { self.failedFiles += 1 }
+		else { self.doneBytes += size }
+
+		elapsedStr = FormatDurationMs(elapsedMs)
+		if self.tty
+		{
+			self.clearFooterLocked()
+			if err != nil
+			{
+				line = "  " + self.tint(ansi.Red, "✗") + " " + name + " " + self.tint(ansi.Red, "failed: " + err.str()) + "\n"
+				_ = os.WriteAllStr(os.StdoutFd(), line)
+			}
+			else
+			{
+				meta = "(" + FormatBytes(size) + ", " + elapsedStr + ")"
+				line = "  " + self.tint(ansi.Green, "✓") + " " + name + " " + self.tint(ansi.Dim, meta) + "\n"
+				_ = os.WriteAllStr(os.StdoutFd(), line)
+			}
+			if !self.stopped
+			{
+				self.drawFooterLocked()
+			}
+			self.lock.unlock()
+			ret
+		}
+
+		doneCount = self.doneFiles
+		totalCount = self.totalFiles
+		self.lock.unlock()
+		if err != nil
+		{
+			eprintln("  ! {} failed: {}", name, err.str())
+		}
+		else
+		{
+			println("  ^ uploaded {} ({}, {}) [{}/{}]", name, FormatBytes(size), elapsedStr, doneCount, totalCount)
+		}
+	}
+
+	// Tick advances the spinner animation frame and redraws the live footer.
+	fn Tick()
+	{
+		self.lock.lock()
+		if self.tty and !self.stopped
+		{
+			self.frame += 1
+			self.drawFooterLocked()
+		}
+		self.lock.unlock()
+	}
+
+	// Finish stops the ticker, clears the live footer, restores the cursor, and
+	// prints a concise upload summary.
+	fn Finish()
+	{
+		self.lock.lock()
+		if self.stopped
+		{
+			self.lock.unlock()
+			ret
+		}
+		self.stopped = true
+		wasTty = self.tty
+		wasStarted = self.started
+		self.lock.unlock()
+
+		if wasTty and wasStarted
+		{
+			self.stopCh <- 1
+			_:int64 = <-self.doneCh
+		}
+
+		self.lock.lock()
+		if self.tty
+		{
+			self.clearFooterLocked()
+			_ = os.WriteAllStr(os.StdoutFd(), ansi.ShowCursor)
+			if self.outOriginal != nil
+			{
+				_ = term.Set(os.StdoutFd(), self.outOriginal)
+				self.outOriginal = nil
+			}
+		}
+		totalElapsed = FormatDurationMs(now() - self.startedMs)
+		okCount = self.doneFiles - self.failedFiles
+		summary = ""
+		if self.failedFiles == 0
+		{
+			summary = "Uploaded " + IntStr(okCount) + "/" + IntStr(self.totalFiles) + " asset(s) (" + FormatBytes(self.doneBytes) + " in " + totalElapsed + ")."
+		}
+		else
+		{
+			summary = "Uploaded " + IntStr(okCount) + "/" + IntStr(self.totalFiles) + " asset(s) (" + IntStr(self.failedFiles) + " failed in " + totalElapsed + ")."
+		}
+		self.lock.unlock()
+		println("{}", summary)
+	}
+
+	fn tint(code:string, text:string) string
+	{
+		if !self.colour { ret text }
+		ret code + text + ansi.Reset
+	}
+
+	fn clearFooterLocked()
+	{
+		if self.footerLines <= 0 { ret }
+		seq = ansi.CursorUp(self.footerLines) + "\r" + ansi.ClearToScreenEnd
+		_ = os.WriteAllStr(os.StdoutFd(), seq)
+		self.footerLines = 0
+	}
+
+	fn drawFooterLocked()
+	{
+		self.clearFooterLocked()
+		maxCols:int64 = 80
+		cols, _, se = term.Size(os.StdoutFd())
+		if se == nil and cols > 20 { maxCols = cols }
+
+		bar = RenderProgressBar(self.doneBytes, self.totalBytes, 20)
+		if self.totalBytes == 0
+		{
+			bar = RenderProgressBar(self.doneFiles, self.totalFiles, 20)
+		}
+		elapsed = FormatDurationMs(now() - self.startedMs)
+		headerPlain = "Uploading " + bar + " (" + IntStr(self.doneFiles) + "/" + IntStr(self.totalFiles) + ", " + FormatBytes(self.doneBytes) + " / " + FormatBytes(self.totalBytes) + ", " + elapsed + ")"
+		headerClipped = tui.ClipText(headerPlain, maxCols - 1)
+		out = ansi.ClearLine + self.tint(ansi.Bold, headerClipped) + "\n"
+		lines:int64 = 1
+
+		nowMs = now()
+		for i = 0; i < len(self.workers); i += 1
+		{
+			w = self.workers[i]
+			if !w.active { continue }
+			wElapsed = nowMs - w.startedMs
+			if wElapsed < 0 { wElapsed = 0 }
+			spin = SpinnerFrame(self.frame + i)
+			detail = FormatBytes(w.size) + ", " + FormatDurationMs(wElapsed)
+			if w.phase == "deleting"
+			{
+				detail = "replacing, " + detail
+			}
+			else if w.attempt > 1
+			{
+				detail = "retry " + IntStr(w.attempt) + "/3, " + detail
+			}
+			rowPlain = "  " + spin + " " + w.name + " (" + detail + ")"
+			rowClipped = tui.ClipText(rowPlain, maxCols - 1)
+			rowStyled = rowClipped
+			if self.colour
+			{
+				rowStyled = "  " + self.tint(ansi.Cyan, spin) + " " + tui.ClipText(w.name + " ", maxCols - 5)
+				// Preserve full clipped row with dim metadata when it fits cleanly.
+				if tui.TextWidth(rowPlain) <= maxCols - 1
+				{
+					rowStyled = "  " + self.tint(ansi.Cyan, spin) + " " + w.name + " " + self.tint(ansi.Dim, "(" + detail + ")")
+				}
+			}
+			out = out + ansi.ClearLine + rowStyled + "\n"
+			lines += 1
+		}
+
+		_ = os.WriteAllStr(os.StdoutFd(), out)
+		self.footerLines = lines
+	}
+}
+
+fn progressTickLoop(p:UploadProgress, stopCh:chan[int64], doneCh:chan[int64])
+{
+	defer { doneCh <- 1 }
+	sig:int64 = 0
+	for
+	{
+		sleep(100)
+		stopped = false
+		select
+		{
+			case sig = <-stopCh: { stopped = true }
+			default: { }
+		}
+		if stopped or sig != 0 { ret }
+		p.Tick()
+	}
+}
+
+// NewUploadProgress constructs an UploadProgress tracker for concurrent uploads.
+fn NewUploadProgress(totalFiles:int64, totalBytes:int64, workerCount:int64) UploadProgress
+{
+	ret new UploadProgress(totalFiles, totalBytes, workerCount)
+}
+
+// SpinnerFrame returns the braille spinner glyph for frame.
+fn SpinnerFrame(frame:int64) string
+{
+	frames = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"]
+	idx = frame % len(frames)
+	if idx < 0 { idx += len(frames) }
+	ret frames[idx]
+}
+
+// RenderProgressBar renders a fixed-width Unicode progress bar with percentage.
+fn RenderProgressBar(done:int64, total:int64, width:int64) string
+{
+	if width < 4 { width = 4 }
+	pct:int64 = 0
+	filled:int64 = 0
+	if total > 0
+	{
+		clamped = done
+		if clamped < 0 { clamped = 0 }
+		if clamped > total { clamped = total }
+		pct = (clamped * 100) / total
+		filled = (clamped * width) / total
+	}
+	bar = "["
+	for i = 0; i < width; i += 1
+	{
+		if i < filled { bar = bar + "█" }
+		else { bar = bar + "░" }
+	}
+	bar = bar + "] " + IntStr(pct) + "%"
+	ret bar
+}
+
+// FormatDurationMs formats a millisecond duration as e.g. "0.4s", "3.2s", or "1m 12s".
+fn FormatDurationMs(ms:int64) string
+{
+	if ms < 0 { ms = 0 }
+	if ms < 60000
+	{
+		tenths = (ms + 50) / 100
+		ret IntStr(tenths / 10) + "." + IntStr(tenths % 10) + "s"
+	}
+	totalSecs = (ms + 500) / 1000
+	mins = totalSecs / 60
+	secs = totalSecs % 60
+	ret IntStr(mins) + "m " + IntStr(secs) + "s"
+}

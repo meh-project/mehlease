@@ -212,7 +212,7 @@ fn sortUploadJobsLargestFirst(jobs:[]uploadJob)
 	}
 }
 
-fn runUploadWorker(repo:string, releaseId:int64, token:string, jobsCh:chan[uploadJob], doneCh:chan[uploadResult])
+fn runUploadWorker(slot:int64, repo:string, releaseId:int64, token:string, jobsCh:chan[uploadJob], doneCh:chan[uploadResult], progress:release.UploadProgress)
 {
 	for
 	{
@@ -222,15 +222,18 @@ fn runUploadWorker(repo:string, releaseId:int64, token:string, jobsCh:chan[uploa
 		res.file = job.file
 		if job.deleteAssetId != 0
 		{
+			progress.SetWorker(slot, job.file.uploadName, job.file.size, "deleting", 1)
 			de = release.DeleteAsset(repo, job.deleteAssetId, token)
 			if de != nil
 			{
 				res.err = de
+				progress.Complete(slot, job.file.uploadName, job.file.size, de)
 				doneCh <- res
 				continue
 			}
 		}
-		res.err = release.UploadAsset(repo, releaseId, job.file.uploadName, job.file.absPath, token)
+		res.err = release.UploadAssetWithProgress(repo, releaseId, job.file.uploadName, job.file.absPath, token, progress, slot, job.file.size)
+		progress.Complete(slot, job.file.uploadName, job.file.size, res.err)
 		doneCh <- res
 	}
 }
@@ -299,7 +302,11 @@ fn syncRelease(cfg:release.Config, matched:[]release.DistFile, checksumFile:rele
 		sortUploadJobsLargestFirst(jobs)
 		workers = cfg.jobs
 		if workers > len(jobs) { workers = len(jobs) }
-		println("Uploading {} asset(s) with {} worker(s)...", len(jobs), workers)
+		totalBytes:int64 = 0
+		for job = jobs { totalBytes += job.file.size }
+
+		progress = release.NewUploadProgress(len(jobs), totalBytes, workers)
+		progress.Start()
 
 		jobsCh = new(chan[uploadJob], len(jobs))
 		doneCh = new(chan[uploadResult], len(jobs))
@@ -308,23 +315,19 @@ fn syncRelease(cfg:release.Config, matched:[]release.DistFile, checksumFile:rele
 
 		for w = 0; w < workers; w += 1
 		{
-			co runUploadWorker(cfg.repo, rel.id, cfg.token, jobsCh, doneCh)
+			co runUploadWorker(w, cfg.repo, rel.id, cfg.token, jobsCh, doneCh, progress)
 		}
 
 		firstErr:error = nil
 		for done = 0; done < len(jobs); done += 1
 		{
 			res = <-doneCh
-			if res.err != nil
+			if res.err != nil and firstErr == nil
 			{
-				eprintln("  ! {} failed: {}", res.file.uploadName, res.err.str())
-				if firstErr == nil { firstErr = res.err }
-			}
-			else
-			{
-				println("  ^ uploaded {} ({}) [{}/{}]", res.file.uploadName, release.FormatBytes(res.file.size), done + 1, len(jobs))
+				firstErr = res.err
 			}
 		}
+		progress.Finish()
 		if firstErr != nil
 		{
 			handleUploadFailure(cfg, rel, createdDraft, firstErr)
