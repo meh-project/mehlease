@@ -374,3 +374,60 @@ fn testUploadProgressConcurrentPool(t:test.Tester)
 		t.expect(p.frame > 0, "TTY ticker advanced spinner frames during upload")
 	}
 }
+
+fn testProgressASCIIAndColouredTruncation(t:test.Tester)
+{
+	t.expect(RenderProgressBarStyle(50, 100, 10, true) == "[#####-----] 50%", "ASCII progress bar renders # and -")
+	t.expect(SpinnerFrameStyle(0, true) == "|" and SpinnerFrameStyle(1, true) == "/" and SpinnerFrameStyle(2, true) == "-" and SpinnerFrameStyle(3, true) == "\\", "ASCII spinner cycles |/-\\")
+	t.expect(SpinnerFrameStyle(4, true) == "|", "ASCII spinner wraps at 4")
+
+	// Long row truncated with colour must still preserve metadata prefix instead of dropping it.
+	row = formatWorkerRow("⠋", "mehlease-0.7.0-linux-x86_64.tgz", "retry 2/3, 1.2 MB, 4s", 48, true)
+	t.expect(strings.Contains(row, "retry"), "coloured truncated row preserves retry metadata")
+}
+
+fn testGitHubRetryClassificationAndBackoff(t:test.Tester)
+{
+	// 429 rate limit
+	r429 = new http.Response
+	r429.status = 429
+	hdr = new http.HttpHeader
+	hdr.name = "Retry-After"
+	hdr.value = "5"
+	r429.headerList = [hdr]
+	t.expect(isSecondaryRateLimit(r429), "429 is rate limit")
+	t.expect(parseRetryAfterMs(r429) == 5000, "Retry-After 5s parsed as 5000ms")
+	t.expect(retryDelayMs(1, 0, r429) >= 5000, "retryDelayMs honours Retry-After")
+
+	// 403 secondary rate limit
+	r403Rate = new http.Response
+	r403Rate.status = 403
+	r403Rate.body = "{\"message\":\"You have exceeded a secondary rate limit\"}"
+	r403Rate.headerList = new([]http.HttpHeader)
+	t.expect(isSecondaryRateLimit(r403Rate), "403 secondary rate limit is retryable")
+	t.expect(isRetryableGitHubResponse(r403Rate), "403 secondary rate limit classified retryable")
+
+	// Plain 403 permission error is not retryable
+	r403Perm = new http.Response
+	r403Perm.status = 403
+	r403Perm.body = "{\"message\":\"Resource not accessible by integration\"}"
+	r403Perm.headerList = new([]http.HttpHeader)
+	t.expect(!isSecondaryRateLimit(r403Perm), "403 permission error is not rate limit")
+	t.expect(!isRetryableGitHubResponse(r403Perm), "403 permission error is not retryable")
+
+	// 422 already_exists detection
+	r422 = new http.Response
+	r422.status = 422
+	r422.body = "{\"message\":\"Validation Failed\",\"errors\":[{\"code\":\"already_exists\"}]}"
+	t.expect(isAlreadyExists422(r422), "422 already_exists detected")
+
+	// Jitter differentiates sibling worker slots
+	d0 = retryDelayMs(1, 0, nil)
+	d1 = retryDelayMs(1, 1, nil)
+	t.expect(d0 != d1 and d0 >= 1000 and d1 >= 1000, "retryDelayMs adds per-slot jitter")
+
+	// Fatal error classification
+	t.expect(IsFatalUploadError(error("upload asset a.tgz: HTTP 401 Unauthorized — Bad credentials")), "401 is fatal")
+	t.expect(IsFatalUploadError(error("upload asset a.tgz: HTTP 404 Not Found — Not Found")), "404 is fatal")
+	t.expect(!IsFatalUploadError(error("upload asset a.tgz: HTTP 502 Bad Gateway — upstream")), "502 is not fatal")
+}

@@ -15,15 +15,48 @@ class uploadSignalContext
 	}
 }
 
-mut activeUploadSignalCtx:uploadSignalContext = nil
+class uploadSignalRegistry
+{
+	lock:mutex
+	ctx:uploadSignalContext
+	handled:bool
+
+	fn init()
+	{
+		self.lock = new mutex
+		self.ctx = nil
+		self.handled = false
+	}
+}
+
+mut activeUploadSignals:uploadSignalRegistry = nil
+
+fn getUploadSignalRegistry() uploadSignalRegistry
+{
+	if activeUploadSignals == nil
+	{
+		activeUploadSignals = new uploadSignalRegistry
+	}
+	ret activeUploadSignals
+}
 
 fn handleUploadInterrupt(received:int64) error
 {
 	if received == 0 { ret nil }
-	ctx = activeUploadSignalCtx
+	reg = getUploadSignalRegistry()
+	reg.lock.lock()
+	if reg.handled
+	{
+		reg.lock.unlock()
+		ret nil
+	}
+	reg.handled = true
+	ctx = reg.ctx
+	reg.lock.unlock()
+
 	if ctx != nil and ctx.progress != nil
 	{
-		ctx.progress.Abort()
+		ctx.progress.AbortForSignal()
 	}
 	eprintln("\nInterrupted.")
 	if ctx != nil and ctx.draftReleaseId != 0
@@ -61,7 +94,11 @@ class UploadSignalGuard
 			if h != nil { _ = h.Cancel() }
 		}
 		self.handles = new([]os.SignalHandle)
-		activeUploadSignalCtx = nil
+		reg = getUploadSignalRegistry()
+		reg.lock.lock()
+		reg.ctx = nil
+		reg.handled = false
+		reg.lock.unlock()
 	}
 }
 
@@ -69,7 +106,11 @@ class UploadSignalGuard
 // release if the process receives SIGINT, SIGTERM, or SIGBREAK during uploads.
 fn WatchUploadSignals(progress:UploadProgress, draftReleaseId:int64, tag:string) UploadSignalGuard
 {
-	activeUploadSignalCtx = new uploadSignalContext(progress, draftReleaseId, tag)
+	reg = getUploadSignalRegistry()
+	reg.lock.lock()
+	reg.ctx = new uploadSignalContext(progress, draftReleaseId, tag)
+	reg.handled = false
+	reg.lock.unlock()
 	guard = new UploadSignalGuard
 	guard.add(os.SIGINT)
 	guard.add(os.SIGTERM)

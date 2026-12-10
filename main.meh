@@ -212,7 +212,34 @@ fn sortUploadJobsLargestFirst(jobs:[]uploadJob)
 	}
 }
 
-fn runUploadWorker(slot:int64, repo:string, releaseId:int64, token:string, jobsCh:chan[uploadJob], doneCh:chan[uploadResult], progress:release.UploadProgress)
+class uploadAbort
+{
+	lock:mutex
+	aborted:bool
+
+	fn init()
+	{
+		self.lock = new mutex
+		self.aborted = false
+	}
+
+	fn IsAborted() bool
+	{
+		self.lock.lock()
+		v = self.aborted
+		self.lock.unlock()
+		ret v
+	}
+
+	fn Trigger()
+	{
+		self.lock.lock()
+		self.aborted = true
+		self.lock.unlock()
+	}
+}
+
+fn runUploadWorker(slot:int64, repo:string, releaseId:int64, token:string, jobsCh:chan[uploadJob], doneCh:chan[uploadResult], progress:release.UploadProgress, abort:uploadAbort)
 {
 	for
 	{
@@ -220,12 +247,18 @@ fn runUploadWorker(slot:int64, repo:string, releaseId:int64, token:string, jobsC
 		if job == nil { ret }
 		res = new uploadResult
 		res.file = job.file
+		if abort.IsAborted()
+		{
+			doneCh <- res
+			continue
+		}
 		if job.deleteAssetId != 0
 		{
 			progress.SetWorker(slot, job.file.uploadName, job.file.size, "deleting", 1)
 			de = release.DeleteAsset(repo, job.deleteAssetId, token)
 			if de != nil
 			{
+				if release.IsFatalUploadError(de) { abort.Trigger() }
 				res.err = de
 				progress.Complete(slot, job.file.uploadName, job.file.size, de)
 				doneCh <- res
@@ -233,6 +266,7 @@ fn runUploadWorker(slot:int64, repo:string, releaseId:int64, token:string, jobsC
 			}
 		}
 		res.err = release.UploadAssetWithProgress(repo, releaseId, job.file.uploadName, job.file.absPath, token, progress, slot, job.file.size)
+		if release.IsFatalUploadError(res.err) { abort.Trigger() }
 		progress.Complete(slot, job.file.uploadName, job.file.size, res.err)
 		doneCh <- res
 	}
@@ -245,9 +279,10 @@ fn runUploadPool(repo:string, releaseId:int64, token:string, jobs:[]uploadJob, w
 	for job = jobs { jobsCh <- job }
 	close(jobsCh)
 
+	abort = new uploadAbort
 	for w = 0; w < workers; w += 1
 	{
-		co runUploadWorker(w, repo, releaseId, token, jobsCh, doneCh, progress)
+		co runUploadWorker(w, repo, releaseId, token, jobsCh, doneCh, progress, abort)
 	}
 
 	firstErr:error = nil
