@@ -12,7 +12,6 @@ mehc build
 
 ```sh
 mehc test release -v
-mehc test gitmeh -v
 ```
 
 ## Usage

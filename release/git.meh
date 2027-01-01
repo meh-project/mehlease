@@ -1,5 +1,5 @@
 @mod release
-@inc gitmeh
+@inc git
 @inc os
 @inc process
 @inc strings
@@ -194,10 +194,10 @@ fn ParseRemoteRepo(rawUrl:string) string, error
 	ret owner + "/" + repo, nil
 }
 
-// ResolveRepo infers owner/repo from the origin remote in repoPath using gitmeh.
+// ResolveRepo infers owner/repo from the origin remote in repoPath.
 fn ResolveRepo(repoPath:string) string, error
 {
-	repo, e = gitmeh.Open(repoPath)
+	repo, e = git.Open(repoPath)
 	if e != nil { ret "", error("open git repository: " + e.str()) }
 	url, ue = repo.RemoteURL("origin")
 	if ue != nil { ret "", error("remote origin: " + ue.str()) }
@@ -312,10 +312,10 @@ fn IsPrereleaseTag(tag:string) bool
 	ret false
 }
 
-// ListTags returns tags in repoPath sorted newest semver first using gitmeh.
+// ListTags returns tags in repoPath sorted newest semver first.
 fn ListTags(repoPath:string) []TagInfo, error
 {
-	repo, e = gitmeh.Open(repoPath)
+	repo, e = git.Open(repoPath)
 	if e != nil { ret new([]TagInfo), error("open git repository: " + e.str()) }
 	entries, te = repo.Tags()
 	if te != nil { ret new([]TagInfo), error("list tags: " + te.str()) }
@@ -329,7 +329,7 @@ fn ListTags(repoPath:string) []TagInfo, error
 	}
 
 	// Insertion sort descending: valid semver first (by CompareSemver), then
-	// non-semver by tagger date descending, then gitmeh.CompareVersions descending.
+	// non-semver by tagger date descending, then git.CompareVersions descending.
 	for i = 1; i < len(tags); i += 1
 	{
 		cur = tags[i]
@@ -355,7 +355,7 @@ fn tagBefore(a:TagInfo, b:TagInfo) bool
 	if a.ver.valid { ret true }
 	if b.ver.valid { ret false }
 	if a.date != b.date { ret a.date > b.date }
-	vCmp = gitmeh.CompareVersions(a.name, b.name, new([]string))
+	vCmp = git.CompareVersions(a.name, b.name, new([]string))
 	if vCmp != 0 { ret vCmp > 0 }
 	ret a.name > b.name
 }
