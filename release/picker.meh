@@ -2,6 +2,7 @@
 @inc os
 @inc strings
 @inc tui
+@inc tui/buffer
 @inc utf8
 
 // TagPickerModel implements tui.Model for interactive git tag selection.
@@ -211,16 +212,16 @@ class TagPickerModel
 		ret true
 	}
 
-	fn View(screen:tui.Screen)
+	fn View(screen:buffer.Buffer)
 	{
 		cols = screen.Columns
 		rows = screen.Rows
-		baseStyle = tui.DefaultStyle()
-		headerStyle = tui.DefaultStyle()
+		baseStyle = buffer.DefaultStyle()
+		headerStyle = buffer.DefaultStyle()
 		headerStyle.Bold = true
-		dimStyle = tui.DefaultStyle()
+		dimStyle = buffer.DefaultStyle()
 		dimStyle.Dim = true
-		selStyle = tui.DefaultStyle()
+		selStyle = buffer.DefaultStyle()
 		selStyle.Inverse = true
 		selStyle.Bold = true
 
@@ -298,7 +299,7 @@ fn dropLastRune(s:string) string
 
 fn padRight(s:string, width:int64) string
 {
-	w = tui.TextWidth(s)
+	w = buffer.TextWidth(s)
 	if w >= width { ret s }
 	out = s
 	for i = w; i < width; i += 1 { out = out + " " }
@@ -327,8 +328,7 @@ fn PickTag(repo:string, tags:[]TagInfo) string, bool, error
 	}
 
 	model = new TagPickerModel(repo, tags)
-	pulses = new(chan[int64], 4)
-	program = tui.NewProgram(model, os.StdinFd(), os.StdoutFd(), pulses)
+	program = tui.NewProgram(model, os.StdinFd(), os.StdoutFd())
 	e = program.Run()
 	if e != nil { ret "", false, e }
 	if model.cancelled or model.chosen == ""

@@ -3,6 +3,7 @@
 @inc json
 @inc os
 @inc strings
+@inc tui/progress
 
 // ReleaseAsset describes an asset already attached to a GitHub release.
 class ReleaseAsset
@@ -420,8 +421,8 @@ fn UploadAsset(repo:string, releaseId:int64, assetName:string, filePath:string, 
 }
 
 // UploadAssetWithProgress uploads a local file as a release asset and reports
-// active upload and retry attempts to progress when non-nil.
-fn UploadAssetWithProgress(repo:string, releaseId:int64, assetName:string, filePath:string, token:string, progress:UploadProgress, slot:int64, size:int64) error
+// active upload and retry attempts to tracker when non-nil.
+fn UploadAssetWithProgress(repo:string, releaseId:int64, assetName:string, filePath:string, token:string, tracker:progress.Tracker, slot:int64, size:int64) error
 {
 	raw, re = os.ReadfileBytes(filePath)
 	if re != nil { ret error("read asset " + filePath + ": " + re.str()) }
@@ -431,9 +432,9 @@ fn UploadAssetWithProgress(repo:string, releaseId:int64, assetName:string, fileP
 	recovered422 = false
 	for attempt = 1; attempt <= 3; attempt += 1
 	{
-		if progress != nil
+		if tracker != nil
 		{
-			progress.SetWorker(slot, assetName, size, "uploading", attempt)
+			tracker.SetWorker(slot, assetName, size, "", attempt)
 		}
 		resp, e = githubRequest("POST", url, token, "application/octet-stream", body)
 		if e == nil
@@ -446,15 +447,15 @@ fn UploadAssetWithProgress(repo:string, releaseId:int64, assetName:string, fileP
 			if attempt > 1 and !recovered422 and isAlreadyExists422(resp)
 			{
 				recovered422 = true
-				if progress != nil
+				if tracker != nil
 				{
-					progress.SetWorker(slot, assetName, size, "deleting", attempt)
+					tracker.SetWorker(slot, assetName, size, "replacing", attempt)
 				}
 				if deletePartialAssetByName(repo, releaseId, assetName, token)
 				{
-					if progress != nil
+					if tracker != nil
 					{
-						progress.SetWorker(slot, assetName, size, "uploading", attempt)
+						tracker.SetWorker(slot, assetName, size, "", attempt)
 					}
 					resp2, e2 = githubRequest("POST", url, token, "application/octet-stream", body)
 					if e2 == nil and resp2.status >= 200 and resp2.status < 300

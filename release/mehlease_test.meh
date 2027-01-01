@@ -4,6 +4,7 @@
 @inc strings
 @inc test
 @inc tui
+@inc tui/progress
 
 fn testSemverAndPrerelease(t:test.Tester)
 {
@@ -288,53 +289,38 @@ fn testJobsFlagParsing(t:test.Tester)
 
 fn testUploadProgressFormattingAndState(t:test.Tester)
 {
-	t.expect(RenderProgressBar(0, 100, 10) == "[░░░░░░░░░░] 0%", "0% progress bar")
-	t.expect(RenderProgressBar(50, 100, 10) == "[█████░░░░░] 50%", "50% progress bar")
-	t.expect(RenderProgressBar(100, 100, 10) == "[██████████] 100%", "100% progress bar")
-	t.expect(RenderProgressBar(150, 100, 10) == "[██████████] 100%", "clamped >100% progress bar")
+	t.expect(progress.RenderBar(0, 100, 10) == "[░░░░░░░░░░] 0%", "0% progress bar")
+	t.expect(progress.RenderBar(50, 100, 10) == "[█████░░░░░] 50%", "50% progress bar")
+	t.expect(progress.RenderBar(100, 100, 10) == "[██████████] 100%", "100% progress bar")
+	t.expect(progress.RenderBar(150, 100, 10) == "[██████████] 100%", "clamped >100% progress bar")
 
-	t.expect(FormatDuration(-5) == "0s", "negative duration clamped to 0s")
-	t.expect(FormatDuration(0) == "0s", "0s duration")
-	t.expect(FormatDuration(14) == "14s", "14s duration")
-	t.expect(FormatDuration(72) == "1m 12s", "1m 12s duration")
+	t.expect(progress.FormatDuration(-5) == "0s", "negative duration clamped to 0s")
+	t.expect(progress.FormatDuration(0) == "0s", "0s duration")
+	t.expect(progress.FormatDuration(14) == "14s", "14s duration")
+	t.expect(progress.FormatDuration(72) == "1m 12s", "1m 12s duration")
 
-	t.expect(SpinnerFrame(0) == "⠋", "spinner frame 0")
-	t.expect(SpinnerFrame(10) == "⠋", "spinner wraps at 10")
-
-	p = NewUploadProgress(2, 300, 2)
-	p.tty = false
-	p.Start()
-	stopTick = new(chan[int64], 1)
-	tickDone = new(chan[int64], 1)
-	_ = co RunProgressTicker(p, stopTick, tickDone)
-	p.SetWorker(0, "a.tgz", 100, "uploading", 1)
-	p.SetWorker(1, "b.tgz", 200, "uploading", 2)
-	t.expect(p.workers[0].active and p.workers[1].attempt == 2, "worker slots track active uploads and retry attempts")
-	p.Complete(0, "a.tgz", 100, nil)
-	p.Complete(1, "b.tgz", 200, error("boom"))
-	t.expect(p.doneFiles == 2 and p.doneBytes == 100 and p.failedFiles == 1, "Complete tracks files, bytes, and failures")
-	t.expect(!p.workers[0].active and !p.workers[1].active, "worker slots cleared on completion")
-	stopTick <- 1
-	_:int64 = <-tickDone
-	p.Finish()
-	t.expect(p.stopped, "Finish marks progress stopped")
+	t.expect(progress.SpinnerFrame(0) == "⠋", "spinner frame 0")
+	t.expect(progress.SpinnerFrame(10) == "⠋", "spinner wraps at 10")
+	t.expect(progress.RenderBarStyle(50, 100, 10, true) == "[#####-----] 50%", "ASCII progress bar renders # and -")
+	t.expect(progress.SpinnerFrameStyle(0, true) == "|" and progress.SpinnerFrameStyle(1, true) == "/" and progress.SpinnerFrameStyle(2, true) == "-" and progress.SpinnerFrameStyle(3, true) == "\\", "ASCII spinner cycles |/-\\")
+	t.expect(progress.SpinnerFrameStyle(4, true) == "|", "ASCII spinner wraps at 4")
 }
 
-fn simProgressWorker(slot:int64, jobsCh:chan[int64], doneCh:chan[int64], p:UploadProgress)
+fn simProgressWorker(slot:int64, jobsCh:chan[int64], doneCh:chan[int64], p:progress.Tracker)
 {
 	for
 	{
 		job = <-jobsCh
 		if job == 0 { ret }
 		name = "asset-" + IntStr(job) + ".tgz"
-		p.SetWorker(slot, name, 100, "uploading", 1)
+		p.SetWorker(slot, name, 100, "", 1)
 		sleep(120)
 		p.Complete(slot, name, 100, nil)
 		doneCh <- job
 	}
 }
 
-fn runSimProgressPool(p:UploadProgress) int64
+fn runSimProgressPool(p:progress.Tracker) int64
 {
 	jobsCh = new(chan[int64], 4)
 	doneCh = new(chan[int64], 4)
@@ -355,11 +341,11 @@ fn runSimProgressPool(p:UploadProgress) int64
 
 fn testUploadProgressConcurrentPool(t:test.Tester)
 {
-	p = NewUploadProgress(4, 400, 2)
+	p = progress.NewTracker("Uploading", "Uploaded", "asset(s)", 4, 400, 2)
 	p.Start()
 	stopTick = new(chan[int64], 1)
 	tickDone = new(chan[int64], 1)
-	_ = co RunProgressTicker(p, stopTick, tickDone)
+	_ = co progress.RunTicker(p, stopTick, tickDone)
 
 	count = runSimProgressPool(p)
 
@@ -368,22 +354,6 @@ fn testUploadProgressConcurrentPool(t:test.Tester)
 	p.Finish()
 
 	t.expect(count == 4, "all 4 simulated uploads completed")
-	t.expect(p.doneFiles == 4 and p.doneBytes == 400 and p.failedFiles == 0, "progress recorded all 4 uploads")
-	if p.IsTTY()
-	{
-		t.expect(p.frame > 0, "TTY ticker advanced spinner frames during upload")
-	}
-}
-
-fn testProgressASCIIAndColouredTruncation(t:test.Tester)
-{
-	t.expect(RenderProgressBarStyle(50, 100, 10, true) == "[#####-----] 50%", "ASCII progress bar renders # and -")
-	t.expect(SpinnerFrameStyle(0, true) == "|" and SpinnerFrameStyle(1, true) == "/" and SpinnerFrameStyle(2, true) == "-" and SpinnerFrameStyle(3, true) == "\\", "ASCII spinner cycles |/-\\")
-	t.expect(SpinnerFrameStyle(4, true) == "|", "ASCII spinner wraps at 4")
-
-	// Long row truncated with colour must still preserve metadata prefix instead of dropping it.
-	row = formatWorkerRow("⠋", "mehlease-0.7.0-linux-x86_64.tgz", "retry 2/3, 1.2 MB, 4s", 48, true)
-	t.expect(strings.Contains(row, "retry"), "coloured truncated row preserves retry metadata")
 }
 
 fn testGitHubRetryClassificationAndBackoff(t:test.Tester)

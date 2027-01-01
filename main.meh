@@ -2,6 +2,7 @@
 @inc os
 @inc release
 @inc strings
+@inc tui/progress
 
 fn main()
 {
@@ -239,7 +240,7 @@ class uploadAbort
 	}
 }
 
-fn runUploadWorker(slot:int64, repo:string, releaseId:int64, token:string, jobsCh:chan[uploadJob], doneCh:chan[uploadResult], progress:release.UploadProgress, abort:uploadAbort)
+fn runUploadWorker(slot:int64, repo:string, releaseId:int64, token:string, jobsCh:chan[uploadJob], doneCh:chan[uploadResult], tracker:progress.Tracker, abort:uploadAbort)
 {
 	for
 	{
@@ -254,25 +255,25 @@ fn runUploadWorker(slot:int64, repo:string, releaseId:int64, token:string, jobsC
 		}
 		if job.deleteAssetId != 0
 		{
-			progress.SetWorker(slot, job.file.uploadName, job.file.size, "deleting", 1)
+			tracker.SetWorker(slot, job.file.uploadName, job.file.size, "replacing", 1)
 			de = release.DeleteAsset(repo, job.deleteAssetId, token)
 			if de != nil
 			{
 				if release.IsFatalUploadError(de) { abort.Trigger() }
 				res.err = de
-				progress.Complete(slot, job.file.uploadName, job.file.size, de)
+				tracker.Complete(slot, job.file.uploadName, job.file.size, de)
 				doneCh <- res
 				continue
 			}
 		}
-		res.err = release.UploadAssetWithProgress(repo, releaseId, job.file.uploadName, job.file.absPath, token, progress, slot, job.file.size)
+		res.err = release.UploadAssetWithProgress(repo, releaseId, job.file.uploadName, job.file.absPath, token, tracker, slot, job.file.size)
 		if release.IsFatalUploadError(res.err) { abort.Trigger() }
-		progress.Complete(slot, job.file.uploadName, job.file.size, res.err)
+		tracker.Complete(slot, job.file.uploadName, job.file.size, res.err)
 		doneCh <- res
 	}
 }
 
-fn runUploadPool(repo:string, releaseId:int64, token:string, jobs:[]uploadJob, workers:int64, progress:release.UploadProgress) error
+fn runUploadPool(repo:string, releaseId:int64, token:string, jobs:[]uploadJob, workers:int64, tracker:progress.Tracker) error
 {
 	jobsCh = new(chan[uploadJob], len(jobs))
 	doneCh = new(chan[uploadResult], len(jobs))
@@ -282,7 +283,7 @@ fn runUploadPool(repo:string, releaseId:int64, token:string, jobs:[]uploadJob, w
 	abort = new uploadAbort
 	for w = 0; w < workers; w += 1
 	{
-		co runUploadWorker(w, repo, releaseId, token, jobsCh, doneCh, progress, abort)
+		co runUploadWorker(w, repo, releaseId, token, jobsCh, doneCh, tracker, abort)
 	}
 
 	firstErr:error = nil
@@ -302,21 +303,24 @@ fn runUploadsWithProgress(cfg:release.Config, releaseId:int64, createdDraft:bool
 	totalBytes:int64 = 0
 	for job = jobs { totalBytes += job.file.size }
 
-	progress = release.NewUploadProgress(len(jobs), totalBytes, workers)
-	draftId:int64 = 0
-	if createdDraft { draftId = releaseId }
-	sigGuard = release.WatchUploadSignals(progress, draftId, cfg.tag)
+	tracker = progress.NewTracker("Uploading", "Uploaded", "asset(s)", len(jobs), totalBytes, workers)
+	note = ""
+	if createdDraft
+	{
+		note = "Draft release #" + release.IntStr(releaseId) + " for " + cfg.tag + " was left in place on GitHub; re-run mehlease to resume or delete it manually."
+	}
+	sigGuard = progress.WatchSignals(tracker, note)
 	defer { sigGuard.Cancel() }
 
-	progress.Start()
-	defer { progress.Finish() }
+	tracker.Start()
+	defer { tracker.Finish() }
 
 	stopTick = new(chan[int64], 1)
 	tickDone = new(chan[int64], 1)
-	_ = co release.RunProgressTicker(progress, stopTick, tickDone)
+	_ = co progress.RunTicker(tracker, stopTick, tickDone)
 	defer { stopTick <- 1; _:int64 = <-tickDone }
 
-	ret runUploadPool(cfg.repo, releaseId, cfg.token, jobs, workers, progress)
+	ret runUploadPool(cfg.repo, releaseId, cfg.token, jobs, workers, tracker)
 }
 
 fn syncRelease(cfg:release.Config, matched:[]release.DistFile, checksumFile:release.DistFile) error
